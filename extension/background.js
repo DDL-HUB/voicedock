@@ -467,8 +467,23 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
   return { ok: false, engine: null, fellBack: false, error: choice.reason };
 }
 
+function finishPageFollow(completed) {
+  if (_pageFollow !== completed) return;
+  _pageFollow = null;
+  if (_playbackRunId) _cancelledRuns.add(_playbackRunId);
+  _playbackRunId = '';
+  if (_readingDocument) {
+    _readingDocument.context = {..._readingDocument.context, followPage:false, pendingTail:'', deferredPage:false};
+    chrome.storage.session?.set({readingDocument:_readingDocument}).catch(()=>{});
+  }
+  _playbackProgress.label = '本次朗读已结束。再次朗读请点击插件按钮。';
+  notifyPlaybackState();
+}
+
 async function turnAfterPage(completed,run){
-  if(completed.turnPending||completed.suppressAutoTurn)return;completed.turnPending=true;
+  if(completed.turnPending)return;
+  if(completed.suppressAutoTurn){finishPageFollow(completed);return;}
+  completed.turnPending=true;
   const live=()=>run===_playbackRunId&&_pageFollow===completed&&!_isPaused&&!(_sleepDeadline&&Date.now()>=_sleepDeadline);
   const saved=await chrome.storage.local.get('readerAutoTurn');
   if(!live())return;
@@ -480,13 +495,18 @@ async function turnAfterPage(completed,run){
     const reply=await chrome.tabs.sendMessage(completed.tabId,{type:'continue-weread-page',id:completed.documentId}).catch(()=>null);
     turned=reply?.ok===true;
   }
-  if(!live()||!completed.pendingTail)return;
+  if(!live())return;
   if(turned){
     // A click can succeed while the site fails to load the next page. Keep the
     // held sentence bounded in time and fall back to reading it once.
-    setTimeout(()=>{if(live())flushPageTail(completed,run).catch(()=>{});},10000);return;
+    setTimeout(()=>{
+      if(!live())return;
+      if(completed.pendingTail)flushPageTail(completed,run).catch(()=>{});
+      else finishPageFollow(completed);
+    },10000);return;
   }
-  await flushPageTail(completed,run);
+  if(completed.pendingTail)await flushPageTail(completed,run);
+  else finishPageFollow(completed);
 }
 async function flushPageTail(completed,run){
   if(_pageFollow!==completed||_playbackRunId!==run||_isPaused||!completed.pendingTail)return;
@@ -777,7 +797,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   // Content script tab is navigating/closing - stop if it was the source tab
   if (message.type === "tab-unloading") {
-    if (_playingSourceTabId !== null && sender.tab?.id === _playingSourceTabId) {
+    if (sender.tab?.id != null && (sender.tab.id === _playingSourceTabId || sender.tab.id === _pageFollow?.tabId)) {
       stopAll();
     }
     return;
@@ -825,6 +845,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "playback-progress") {
+    if(message.runId&&_cancelledRuns.has(message.runId))return;
     if(_sleepDeadline&&Date.now()>=_sleepDeadline){finishTimer();return;}
     if(!_playbackRunId&&_readingDocument?.id===message.documentId){
       _playbackRunId=message.runId||'';_playingSourceTabId=_readingDocument.sourceTabId;

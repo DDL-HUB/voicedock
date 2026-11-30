@@ -17,6 +17,10 @@ VoiceDock 是一款开源的 Chrome / Edge 朗读扩展，装好就能用浏览�
 
 ## 安装和朗读
 
+已安装 Python 的 Windows 用户可以双击 `start-desktop.cmd`，首次启动会安装依赖，再打开包含 API Key 填写区的桌面窗口。窗口提供保存密钥、服务启停、复制连接码和打开扩展目录等操作。
+
+Windows 桌面程序已提供源码，可构建内置运行环境的 EXE。它支持密钥配置、服务启停、扩展安装引导和当前用户安装/卸载。桌面程序仍在内部测试，本机 EXE 网络连接检查尚未通过，公开下载继续使用下方已经验证的扩展与脚本版。
+
 1. 从 [发布页](https://github.com/DDL-HUB/voicedock/releases/tag/v1.1.0-rc.1) 下载 Windows 安装包并解压。
 2. 打开 Chrome 或 Edge 的扩展管理页，开启「开发者模式」，点击「加载已解压的扩展程序」，选择解压目录里的 `extension` 文件夹。
 3. 刷新已打开的阅读页。选中文字，在工具栏点 VoiceDock，再点「从这里往后读」。微信读书也可以直接用页面上的「读」按钮。
@@ -28,7 +32,7 @@ VoiceDock 是一款开源的 Chrome / Edge 朗读扩展，装好就能用浏览�
 需要 Windows、Python 3.10 或更新版本，以及自己的阿里云百炼 API Key 和 CosyVoice v3.5 Flash 音色。
 
 1. 双击 `setup-cloud.cmd`，输入 API Key。安装完成后复制窗口显示的本机连接码。
-2. 双击 `start-cloud.cmd`，保持服务窗口运行。
+2. 脚本版中双击 `start-cloud.cmd` 并保持服务窗口运行。
 3. 在 VoiceDock 设置里填写连接码，确认云端传输和计费说明。
 4. 回到扩展，点「同步平台音色」，选一个音色试读。
 
@@ -56,3 +60,5 @@ python tools/package-release.py
 遇到问题可以在 [Issues](https://github.com/DDL-HUB/voicedock/issues) 说明浏览器、网页类型、朗读模式和复现步骤。提交前请移除 API Key、连接码和私人内容。
 
 本项目基于 Nathan Watkins 的 VoiceDock，按 MIT 授权分发。原项目和依赖的版权信息见 [第三方授权](THIRD_PARTY.md)。
+
+构建桌面程序时，安装 `pyinstaller==6.17.0` 后执行 `python tools/build-desktop.py`。输出 `release/VoiceDock.exe`。安装到当前用户目录，可从桌面或开始菜单打开，也可在 Windows「已安装的应用」中卸载。卸载保留用户配置，清理方式见隐私说明。自动更新目前通过窗口中的「下载与更新」进入发布页获取。
