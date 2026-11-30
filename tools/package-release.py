@@ -30,7 +30,7 @@ SOURCE = INSTALL + (
     'test/engines.test.mjs', 'test/popup-reader-race.test.mjs',
     'test/reading.test.mjs', 'test/shared.test.mjs',
     'test/browser-smoke.py',
-    'desktop/test_desktop.py', 'tools/build-desktop.py',
+    'desktop/test_desktop.py', 'desktop/check_packaged.py', 'tools/build-desktop.py',
 )
 PRIVATE_PATTERNS = (
     re.compile(rb'\bsk-[A-Za-z0-9_.-]{20,}'),
