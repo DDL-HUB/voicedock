@@ -147,3 +147,11 @@ test('a status poll during session initialization cannot revoke the pending read
  assert.equal(reply.ok,true);assert(speak.runId);
  assert.equal(h.saved.playbackLease?.runId,speak.runId);
 });
+
+test('a fallback state write failure invalidates the pending playback lease',async t=>{
+ const h=worker(t,{}, {write:async data=>{if(data.playbackLease?.engine==='browser')throw new Error('Storage unavailable');}});
+ await h.context.chrome.storage.local.set({fallback:true});h.context.fetch=async()=>({ok:false});
+ const reply=await h.send({type:'test-voice',text:'No untracked fallback.',settings:{engine:'kokoro',voice:'af_heart'}});await flush();
+ assert.equal(reply.ok,false);assert.equal(h.saved.playbackLease,null);
+ assert.equal(h.messages.filter(message=>message.type==='speak-text').length,0);
+});

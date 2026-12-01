@@ -301,6 +301,15 @@ function cancelRun(run){
   while(_cancelledRuns.size>64)_cancelledRuns.delete(_cancelledRuns.values().next().value);
 }
 function revokePlaybackLease(){cancelRun(_playbackRunId);_playbackLease=null;_initializingRunId='';persistReadingSession().catch(()=>{});}
+async function persistStartingRun(generation){
+  try{await persistReadingSession();}
+  catch(_){
+    if(generation!==_speakRequestGeneration)return false;
+    revokePlaybackLease();_pageFollow=null;
+    throw new Error('无法保存朗读状态，请重新打开插件后重试。');
+  }
+  return generation===_speakRequestGeneration;
+}
 function restoreLeaseBindings(){
   _playbackRunId=_playbackLease.runId;_playingSourceTabId=_readingDocument.sourceTabId;
   _currentRate=_playbackLease.rate??1;_currentVolume=_playbackLease.volume??1;
@@ -537,12 +546,7 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
   _playbackRunId=readingId();
   _initializingRunId=_playbackRunId;
   _playbackLease={runId:_playbackRunId,documentId:_readingDocument.id,engine:settings.engine,rate:settings.rate,volume:settings.volume};
-  try{await persistReadingSession();}catch(_){
-    if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
-    _playbackLease=null;_initializingRunId='';_pageFollow=null;
-    throw new Error('无法保存朗读状态，请重新打开插件后重试。');
-  }
-  if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
+  if(!await persistStartingRun(requestGeneration))return {ok:false,cancelled:true};
   let choice = chooseEngine(settings, online, fallback);
 
   if (choice.engine && choice.engine !== "browser") {
@@ -564,8 +568,8 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
   }
 
   if (choice.engine === "browser") {
-    _playbackLease.engine='browser';await persistReadingSession();
-    if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
+    _playbackLease.engine='browser';
+    if(!await persistStartingRun(requestGeneration))return {ok:false,cancelled:true};
     if (choice.fellBack) {
       console.log(`${choice.reason}; falling back to the browser voice`);
       if (tabId != null) showTabHint({ id: tabId }, `${choice.reason}. Using the browser voice.`);
@@ -948,15 +952,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         _playbackRunId=readingId();
         _initializingRunId=_playbackRunId;
         _playbackLease={runId:_playbackRunId,documentId:_readingDocument.id,engine:'browser',rate:_currentRate,volume:_currentVolume};
-        await persistReadingSession();
-        if(generation!==_speakRequestGeneration)return;
+        if(!await persistStartingRun(generation))return;
         speakWithBrowser(request.text, request.settings || {});
       } else {
         console.error(`${label} playback failed:`, message.error);
       _playbackProgress.error = `声音播放失败：${message.error || '请检查本机朗读器是否运行。'}`;
       notifyPlaybackState();
       }
-    })().catch(err => console.error("[playback-error]", err));
+    })().catch(()=>{
+      if(generation!==_speakRequestGeneration)return;
+      _playbackProgress.error='无法恢复朗读状态，请重新点击朗读。';notifyPlaybackState();
+    });
     });
     return;
   }
