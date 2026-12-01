@@ -54,6 +54,9 @@ await import('../extension/background.js');
 const onMessage = listeners['runtime.onMessage'][0];
 
 function send(message, sender = {}) {
+  if(['playback-progress','playback-ended','playback-error'].includes(message.type)&&(!message.runId||!message.documentId)){
+    return send({type:'get-playback-state'}).then(state=>send({...message,runId:message.runId||state.runId,documentId:message.documentId||state.documentId},sender));
+  }
   return new Promise((resolve) => {
     const keepOpen = onMessage(message, sender, resolve);
     if (keepOpen !== true) resolve(undefined);
@@ -75,6 +78,72 @@ beforeEach(async () => {
 });
 
 const speakTextMessages = () => calls.runtime.filter((m) => m.type === 'speak-text');
+
+test('stopping while an old playback error awaits fallback settings never speaks again',async()=>{
+ await send({type:'test-voice',text:'Old text.',settings:{engine:'kokoro',voice:'af_heart'}});
+ const original=chrome.storage.local.get;let release;
+ chrome.storage.local.get=keys=>keys==='fallback'?new Promise(resolve=>{release=resolve;}):original(keys);
+ try{
+  await send({type:'playback-error',engine:'kokoro',error:'Disconnected'});
+  assert(release);await stop();release({fallback:true});await new Promise(r=>setTimeout(r,15));
+  assert.equal(calls.tts.length,0);
+ }finally{chrome.storage.local.get=original;}
+});
+
+test('a delayed pause cannot pause the replacement reading session',async()=>{
+ await send({type:'test-voice',text:'Old text.',settings:{engine:'piper',voice:'flash-default'}});
+ const original=chrome.runtime.getContexts;let release;
+ chrome.runtime.getContexts=()=>release?Promise.resolve([]):new Promise(resolve=>{release=()=>resolve([{}]);});
+ try{
+  await send({type:'keyboard-pause'});assert(release);
+  await stop();await send({type:'test-voice',text:'New text.',settings:{engine:'piper',voice:'flash-default'}});
+  release();await new Promise(r=>setTimeout(r,15));
+  assert.equal(calls.runtime.filter(m=>m.type==='pause-audio').length,0);
+  assert.equal((await send({type:'get-playback-state'})).isPaused,false);
+ }finally{chrome.runtime.getContexts=original;}
+});
+
+test('an in-flight progress heartbeat cannot undo the latest pause',async()=>{
+ await send({type:'test-voice',text:'Some text.',settings:{engine:'piper',voice:'flash-default'}});
+ await send({type:'keyboard-pause'});
+ await send({type:'playback-progress',paused:false,pauseRevision:0,phase:'playing'});
+ assert.equal((await send({type:'get-playback-state'})).isPaused,true);
+});
+
+test('previewing a browser voice stops the active offscreen voice first',async()=>{
+ await send({type:'test-voice',text:'Cloud voice.',settings:{engine:'piper',voice:'flash-default'}});
+ const original=chrome.runtime.getContexts;chrome.runtime.getContexts=async()=>[{}];
+ try{
+  calls.runtime.length=0;
+  await send({type:'test-voice',text:'Browser preview.',settings:{engine:'browser'}});
+  assert(calls.runtime.some(message=>message.type==='stop-audio'));
+  assert.equal(calls.tts.at(-1).text,'Browser preview.');
+ }finally{chrome.runtime.getContexts=original;}
+});
+
+test('duplicate utterance completion cannot start the same next unit twice',async()=>{
+ await send({type:'test-voice',text:'First paragraph.\nSecond paragraph.',settings:{engine:'browser'}});
+ const first=calls.tts[0];first.opts.onEvent({type:'end'});first.opts.onEvent({type:'end'});
+ await new Promise(r=>setTimeout(r,10));assert.equal(calls.tts.length,2);
+});
+
+test('browser speech honors the configured gap and stop cancels the delayed next unit',async()=>{
+ await send({type:'set-reading-mode',mode:'paragraph'});await send({type:'set-reading-gap',gapMs:180});
+ try{
+  await send({type:'test-voice',text:'First paragraph.\nSecond paragraph.',settings:{engine:'browser'}});
+  calls.tts[0].opts.onEvent({type:'end'});await new Promise(r=>setTimeout(r,25));
+  assert.equal(calls.tts.length,1);
+  await stop();await new Promise(r=>setTimeout(r,200));assert.equal(calls.tts.length,1);
+ }finally{await send({type:'set-reading-gap',gapMs:0});}
+});
+
+test('browser speech cannot begin the following unit while paused at a boundary',async()=>{
+ await send({type:'test-voice',text:'First paragraph.\nSecond paragraph.',settings:{engine:'browser'}});
+ await send({type:'keyboard-pause'});calls.tts[0].opts.onEvent({type:'end'});
+ await new Promise(r=>setTimeout(r,25));assert.equal(calls.tts.length,1);
+ await send({type:'keyboard-pause'});await new Promise(r=>setTimeout(r,35));
+ assert.equal(calls.tts.length,2);
+});
 
 test('unfinished sentence is synthesized once with the next page instead of two fragments',async()=>{
  const original=chrome.tabs.sendMessage;const tab={id:77,url:'https://weread.qq.com/web/reader/cross-page'};const source={tab,url:tab.url};const requests=[];

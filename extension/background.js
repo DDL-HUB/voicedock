@@ -129,6 +129,7 @@ async function ensureOffscreenDocument() {
 
 // ─── Browser TTS ─────────────────────────────────────────────────────────────
 function finishPlayback() {
+  revokePlaybackLease();
   _isPlaying = false;
   _isPaused  = false;
   _playbackEngine = null;
@@ -153,6 +154,7 @@ function speakWithBrowser(text, settings = {}) {
   chrome.tts.stop();
   _activeEngineRequest = null;
   _isPlaying = true;
+  _initializingRunId='';
   _isPaused = false;
   _playbackEngine = 'browser';
   _currentVolume = Math.min(1, settings.volume ?? 1);
@@ -178,6 +180,7 @@ function speakWithBrowser(text, settings = {}) {
       finishPlayback();
       return;
     }
+    let completed=false;
     const start = unit.start + (document?.offset || 0);
     const end = unit.end + (document?.offset || 0);
     const progress = phase => {
@@ -197,11 +200,19 @@ function speakWithBrowser(text, settings = {}) {
       volume: _currentVolume,
       enqueue: false,
       onEvent: event => {
-        if (!live()) return;
+        if (!live()||completed) return;
         if (event.type === 'start' || event.type === 'word') {
           if (_playbackProgress.phase !== 'playing') progress('playing');
         } else if (event.type === 'end') {
-          next(index + 1);
+          completed=true;
+          (async()=>{
+            let elapsed=0,last=Date.now();
+            while(live()&&units[index+1]&&(_isPaused||elapsed<_gapMs)){
+              await new Promise(resolve=>setTimeout(resolve,20));
+              const now=Date.now();if(!_isPaused)elapsed+=now-last;last=now;
+            }
+            if(live())next(index+1);
+          })();
         } else if (event.type === 'error') {
           fail();
         } else if (event.type === 'cancelled' || event.type === 'interrupted') {
@@ -249,12 +260,14 @@ function invalidateEngineCache() {
 let _isPlaying    = false;
 let _isPaused     = false;
 let _playbackEngine    = null; // "piper", "kokoro" or "browser"
+let _engineDispatchRunId='';
 let _playingSourceTabId = null; // tab that triggered the current playback
 let _currentVolume     = 1.0;  // cached from active profile; sent to content script overlay
 let _currentRate       = 1.0;  // cached from active profile; sent to content script overlay
 let _playbackProgress  = { active: false, engine: null, current: 0, total: 0, percent: null, label: "" };
 let _activeEngineRequest = null;
 let _browserSpeakGeneration = 0;
+let _pauseControlGeneration = 0;
 let _speakRequestGeneration = 0;
 let _readingDocument=null,_playbackRunId='',_highlightEnabled=true;
 let _pageFollow=null;
@@ -269,7 +282,72 @@ async function saveTimer(minutes){
 }
 async function finishTimer(){await saveTimer(0);await stopAll();_playbackProgress.label='定时已到，已停止朗读。';notifyPlaybackState();}
 chrome.alarms?.onAlarm.addListener(alarm=>{if(alarm.name==='reader-sleep')finishTimer();});
-chrome.storage.session?.get('readingDocument').then(saved=>{if(!_readingDocument)_readingDocument=saved.readingDocument||null;});
+let _playbackLease=null,_sessionMutation=0,_sessionWrite=Promise.resolve(),_stateRecovery=null,_playbackEventRevision=0,_initializingRunId='';
+const _sessionReady=(chrome.storage.session?.get(['readingDocument','playbackLease'])||Promise.resolve({})).then(saved=>{
+  if(!_readingDocument)_readingDocument=saved.readingDocument||null;
+  if(_sessionMutation===0&&saved.playbackLease?.documentId===_readingDocument?.id)_playbackLease=saved.playbackLease;
+  else if(_readingDocument)_readingDocument.context={..._readingDocument.context,followPage:false,pendingTail:'',deferredPage:false};
+}).catch(()=>{});
+function persistReadingSession(){
+  if(!chrome.storage.session)return Promise.resolve();
+  _sessionWrite=_sessionWrite.catch(()=>{}).then(async()=>{
+    await _sessionReady;
+    await chrome.storage.session.set({readingDocument:_readingDocument,playbackLease:_playbackLease});
+  });
+  return _sessionWrite;
+}
+function cancelRun(run){
+  if(run)_cancelledRuns.add(run);
+  while(_cancelledRuns.size>64)_cancelledRuns.delete(_cancelledRuns.values().next().value);
+}
+function revokePlaybackLease(){cancelRun(_playbackRunId);_playbackLease=null;_initializingRunId='';persistReadingSession().catch(()=>{});}
+function restoreLeaseBindings(){
+  _playbackRunId=_playbackLease.runId;_playingSourceTabId=_readingDocument.sourceTabId;
+  _currentRate=_playbackLease.rate??1;_currentVolume=_playbackLease.volume??1;
+  _pauseControlGeneration=Math.max(_pauseControlGeneration,_playbackLease.pauseRevision||0);
+  _isPaused=_playbackLease.paused===true;
+  if(_readingDocument.context?.followPage&&_playingSourceTabId!=null)_pageFollow={tabId:_playingSourceTabId,documentId:_readingDocument.id,pageKey:_readingDocument.context.pageKey,kind:_readingDocument.kind,pendingTail:_readingDocument.context.pendingTail||'',suppressAutoTurn:_readingDocument.context.suppressAutoTurn===true,flushingTail:_readingDocument.context.flushingTail===true,deferredPage:_readingDocument.context.deferredPage===true};
+  _playbackEngine=_playbackLease.engine;
+  if(_playbackEngine!=='browser')_engineDispatchRunId=_playbackRunId;
+}
+function acceptPauseState(paused,revision=0){
+  revision=Number.isSafeInteger(revision)&&revision>=0?revision:0;
+  if(typeof paused==='boolean'&&revision>=(_playbackLease.pauseRevision||0)){
+    _isPaused=paused;_playbackLease.paused=paused;_playbackLease.pauseRevision=revision;
+    _pauseControlGeneration=Math.max(_pauseControlGeneration,revision);
+  }
+}
+async function recoverPlaybackState(){
+  await _sessionReady;
+  if(_isPlaying||!_playbackLease||_initializingRunId===_playbackLease.runId)return;
+  if(_stateRecovery)return _stateRecovery;
+  const lease=_playbackLease,generation=_speakRequestGeneration,events=_playbackEventRevision;
+  _stateRecovery=(async()=>{
+    const contexts=await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT'],documentUrls:[chrome.runtime.getURL(OFFSCREEN_URL)]}).catch(()=>[]);
+    const snapshot=contexts.length&&lease.engine!=='browser'?await chrome.runtime.sendMessage({type:'get-audio-state'}).catch(()=>null):null;
+    if(_playbackLease!==lease||generation!==_speakRequestGeneration||events!==_playbackEventRevision||_isPlaying)return;
+    if(snapshot?.isPlaying&&snapshot.runId===lease.runId&&snapshot.documentId===lease.documentId&&_readingDocument?.id===lease.documentId){
+      restoreLeaseBindings();_isPlaying=true;
+      acceptPauseState(snapshot.isPaused,snapshot.pauseRevision);persistReadingSession().catch(()=>{});
+    }else{
+      if(lease.engine==='browser')chrome.tts.stop();
+      revokePlaybackLease();_pageFollow=null;_playbackRunId='';
+      _playbackProgress.label='朗读状态已重置，请点击朗读继续。';
+    }
+  })().finally(()=>{_stateRecovery=null;});
+  return _stateRecovery;
+}
+function handlePlaybackEvent(message, action){
+  _sessionReady.then(()=>{
+    if(!message.runId||!_playbackLease||message.runId!==_playbackLease.runId||message.documentId!==_playbackLease.documentId||
+       _cancelledRuns.has(message.runId)||_readingDocument?.id!==message.documentId)return;
+    if(!_playbackRunId)restoreLeaseBindings();
+    if(_playbackRunId!==message.runId)return;
+    _playbackEngine=_playbackLease.engine;
+    _playbackEventRevision++;
+    action();
+  }).catch(()=>{});
+}
 chrome.storage.local.get(['readingGapMs','readerSleepDeadline','readingMode']).then(async saved=>{
   _readingMode=saved.readingMode==='sentence'?'sentence':'paragraph';
   _gapMs=Math.max(0,Math.min(2000,Number(saved.readingGapMs)||0));_sleepDeadline=Number(saved.readerSleepDeadline)||0;
@@ -284,14 +362,21 @@ function resetProgress() {
 }
 
 function playbackStateForTab(tabId) {
+  const trustedUI=tabId==null,ownsDocument=trustedUI||tabId===_readingDocument?.sourceTabId;
+  const progress=trustedUI?_playbackProgress:{..._playbackProgress,text:'',documentId:ownsDocument?_playbackProgress.documentId:'',
+    start:ownsDocument?_playbackProgress.start:undefined,end:ownsDocument?_playbackProgress.end:undefined,
+    error:_playbackProgress.error?'朗读遇到问题，请在来源页面或插件中查看。':undefined};
+  const pageFollow=trustedUI?_pageFollow:ownsDocument&&_pageFollow?
+    {documentId:_pageFollow.documentId,pageKey:_pageFollow.pageKey,kind:_pageFollow.kind,tabId:_pageFollow.tabId}:null;
   return {
+    runId: trustedUI?_playbackRunId:'',
     isPlaying: _isPlaying,
     isPaused:  _isPaused,
     volume:    _currentVolume,
     rate:      _currentRate,
     engine:    _playbackEngine,
-    progress:  _playbackProgress
-    ,highlight:_highlightEnabled,documentId:_readingDocument?.id||'',sourceTabId:_playingSourceTabId,pageFollow:_pageFollow,gapMs:_gapMs,sleepDeadline:_sleepDeadline,readingMode:_readingMode
+    progress
+    ,highlight:_highlightEnabled,documentId:ownsDocument?_readingDocument?.id||'':'',sourceTabId:ownsDocument?_playingSourceTabId:null,pageFollow,gapMs:_gapMs,sleepDeadline:_sleepDeadline,readingMode:_readingMode
   };
 }
 
@@ -326,6 +411,7 @@ async function speakWithEngine(engine, text, settings, requestGeneration) {
   chrome.tts.stop();
   _activeEngineRequest = { text, settings: { ...settings } };
   _isPlaying = true;
+  _initializingRunId='';
   _isPaused  = false;
   _playbackEngine = engine;
   _currentVolume  = settings.volume ?? 1.0;
@@ -357,19 +443,21 @@ async function speakWithEngine(engine, text, settings, requestGeneration) {
   if(requestGeneration!==_speakRequestGeneration)return false;
   const headers = engine === 'piper' ? await bridgeHeaders() : {};
   if(requestGeneration!==_speakRequestGeneration)return false;
+  _engineDispatchRunId=_playbackRunId;
   chrome.runtime.sendMessage({
     type:    "speak-text",
     text,
     engine,
     ttsUrl:  `${engineBaseUrl(engine)}/tts`,
-    rate:    settings.rate   ?? 1.0,
-    volume:  settings.volume ?? 1.0,
+    rate:    _currentRate,
+    volume:  _currentVolume,
     voice:   settings.voice  || ""
     ,bridgePairingCode:headers['X-VoiceDock-Pairing']
-    ,documentId:_readingDocument?.id||'',runId:_playbackRunId,gapMs:_gapMs,readingMode:_readingMode
+    ,documentId:_readingDocument?.id||'',runId:_playbackRunId,gapMs:_gapMs,readingMode:_readingMode,paused:_isPaused,pauseRevision:_pauseControlGeneration
   }).catch((err) => {
     if(requestGeneration!==_speakRequestGeneration)return;
     console.error("speak-text delivery failed:", err);
+    revokePlaybackLease();_pageFollow=null;
     _isPlaying = false; // delivery failed - no playback-ended will ever arrive
     _playbackEngine = null;
     _activeEngineRequest = null;
@@ -382,9 +470,16 @@ async function speakWithEngine(engine, text, settings, requestGeneration) {
 
 // ─── Stop All ────────────────────────────────────────────────────────────────
 async function stopAll(preserveFollow=false,preserveTimer=true) {
+  _sessionMutation++;
+  _playbackLease=null;
+  _initializingRunId='';
+  _engineDispatchRunId='';
+  if(!preserveFollow&&_readingDocument)_readingDocument.context={..._readingDocument.context,followPage:false,pendingTail:'',deferredPage:false};
+  const recording=persistReadingSession();recording.catch(()=>{});
   if(!preserveTimer&&_sleepDeadline){_sleepDeadline=0;chrome.storage.local.set({readerSleepDeadline:0});chrome.alarms?.clear('reader-sleep');}
   if(!preserveFollow)_pageFollow=null;
-  if(_playbackRunId)_cancelledRuns.add(_playbackRunId);
+  cancelRun(_playbackRunId);
+  _playbackRunId='';
   const stopGeneration=++_speakRequestGeneration;
   _isPlaying    = false;
   _isPaused     = false;
@@ -403,15 +498,21 @@ async function stopAll(preserveFollow=false,preserveTimer=true) {
       contextTypes: ["OFFSCREEN_DOCUMENT"],
       documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
     });
-    if (existing.length > 0 && stopGeneration===_speakRequestGeneration) chrome.runtime.sendMessage({ type: "stop-audio" }).catch(() => {});
+    if (existing.length > 0 && stopGeneration===_speakRequestGeneration) await chrome.runtime.sendMessage({ type: "stop-audio" }).catch(() => {});
   } catch (_) {}
+  await recording;
 }
 
 // ─── Speak with a profile (its engine, falling back to the browser voice) ────
 // Returns { ok, engine, fellBack, error } so callers (the popup's Test button,
 // the page hint) can say what actually happened.
 async function speakText(text, profile, tabId = null, requestGeneration=++_speakRequestGeneration,context=null) {
+  await _sessionReady;
   if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
+  if(_isPlaying||_isPaused||_playbackLease){
+    const stopping=stopAll();requestGeneration=_speakRequestGeneration;await stopping;
+    if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
+  }
   const settings = normalizeProfile(profile || {});
   const { fallback: storedFallback = true,readingHighlight=true,readerAutoTurn=true } = await chrome.storage.local.get(["fallback","readingHighlight","readerAutoTurn"]);
   const fallback = storedFallback && !(settings.engine === 'piper' && (settings.voice === 'flash-default'||settings.voice.startsWith('cloud:')));
@@ -434,12 +535,20 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
     if(parts.tail){text=parts.text;_pageFollow.pendingTail=parts.tail;_readingDocument.context={..._readingDocument.context,pendingTail:parts.tail};}
   }
   _playbackRunId=readingId();
-  chrome.storage.session?.set({readingDocument:_readingDocument}).catch(()=>{});
+  _initializingRunId=_playbackRunId;
+  _playbackLease={runId:_playbackRunId,documentId:_readingDocument.id,engine:settings.engine,rate:settings.rate,volume:settings.volume};
+  try{await persistReadingSession();}catch(_){
+    if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
+    _playbackLease=null;_initializingRunId='';_pageFollow=null;
+    throw new Error('无法保存朗读状态，请重新打开插件后重试。');
+  }
+  if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
   let choice = chooseEngine(settings, online, fallback);
 
   if (choice.engine && choice.engine !== "browser") {
     try {
       if(!text&&_pageFollow?.pendingTail){
+        revokePlaybackLease();
         _pageFollow.tailReady=true;_isPlaying=false;_isPaused=false;resetProgress();_playbackProgress.label='正在翻页连接未完的句子…';
         notifyPlaybackState();turnAfterPage(_pageFollow,_playbackRunId).catch(()=>{});return {ok:true,engine:choice.engine,fellBack:false};
       }
@@ -455,6 +564,8 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
   }
 
   if (choice.engine === "browser") {
+    _playbackLease.engine='browser';await persistReadingSession();
+    if(requestGeneration!==_speakRequestGeneration)return {ok:false,cancelled:true};
     if (choice.fellBack) {
       console.log(`${choice.reason}; falling back to the browser voice`);
       if (tabId != null) showTabHint({ id: tabId }, `${choice.reason}. Using the browser voice.`);
@@ -463,6 +574,7 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
     return { ok: true, engine: "browser", fellBack: choice.fellBack };
   }
 
+  revokePlaybackLease();_pageFollow=null;
   if (tabId != null) showTabHint({ id: tabId }, `${choice.reason}. Turn on the browser fallback in Settings to hear it anyway.`);
   return { ok: false, engine: null, fellBack: false, error: choice.reason };
 }
@@ -470,11 +582,11 @@ async function speakText(text, profile, tabId = null, requestGeneration=++_speak
 function finishPageFollow(completed) {
   if (_pageFollow !== completed) return;
   _pageFollow = null;
-  if (_playbackRunId) _cancelledRuns.add(_playbackRunId);
+  revokePlaybackLease();
   _playbackRunId = '';
   if (_readingDocument) {
     _readingDocument.context = {..._readingDocument.context, followPage:false, pendingTail:'', deferredPage:false};
-    chrome.storage.session?.set({readingDocument:_readingDocument}).catch(()=>{});
+    persistReadingSession().catch(()=>{});
   }
   _playbackProgress.label = '本次朗读已结束。再次朗读请点击插件按钮。';
   notifyPlaybackState();
@@ -608,30 +720,27 @@ async function readSelectionFromActiveTab(restart=false,fromHere=true,sourceTab=
 }
 
 async function togglePauseResume() {
-  if (_isPaused) {
-    _isPaused = false;
-    if (_playbackEngine === "browser") {
-      chrome.tts.resume();
-    } else {
-      const existing = await chrome.runtime.getContexts({
-        contextTypes: ["OFFSCREEN_DOCUMENT"],
-        documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
-      }).catch(() => []);
-      if (existing.length > 0) chrome.runtime.sendMessage({ type: "resume-audio" }).catch(() => {});
-    }
-  } else if (_isPlaying) {
-    _isPaused = true;
-    if (_playbackEngine === "browser") {
-      chrome.tts.pause();
-    } else {
-      const existing = await chrome.runtime.getContexts({
-        contextTypes: ["OFFSCREEN_DOCUMENT"],
-        documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
-      }).catch(() => []);
-      if (existing.length > 0) chrome.runtime.sendMessage({ type: "pause-audio" }).catch(() => {});
-    }
+  if(!_isPlaying){
+    const generation=_speakRequestGeneration;
+    await _sessionReady;
+    if(generation!==_speakRequestGeneration)return;
+    const requestedRun=_playbackRunId||_playbackLease?.runId;
+    await recoverPlaybackState();
+    if(generation!==_speakRequestGeneration||requestedRun!==_playbackRunId)return;
   }
+  if(!_isPlaying&&!_isPaused)return;
+  const revision=++_pauseControlGeneration,request=_speakRequestGeneration,runId=_playbackRunId;
+  _isPaused=!_isPaused;
+  const paused=_isPaused;
+  if(_playbackLease){_playbackLease.paused=paused;_playbackLease.pauseRevision=revision;persistReadingSession().catch(()=>{});}
   notifyPlaybackState();
+  if(_playbackEngine==='browser'){
+    if(paused)chrome.tts.pause();else chrome.tts.resume();return;
+  }
+  if(_engineDispatchRunId!==runId)return;
+  const existing=await chrome.runtime.getContexts({contextTypes:['OFFSCREEN_DOCUMENT'],documentUrls:[chrome.runtime.getURL(OFFSCREEN_URL)]}).catch(()=>[]);
+  if(revision!==_pauseControlGeneration||request!==_speakRequestGeneration||runId!==_playbackRunId||!_isPlaying)return;
+  if(existing.length)chrome.runtime.sendMessage({type:paused?'pause-audio':'resume-audio',runId,pauseRevision:revision}).catch(()=>{});
 }
 
 // ─── Context Menu Click Handler ───────────────────────────────────────────────
@@ -691,7 +800,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if(message.type==='reader-seek'){
     (async()=>{
-      const doc=_readingDocument||(await chrome.storage.session?.get('readingDocument'))?.readingDocument;
+      await _sessionReady;const doc=_readingDocument;
       if(!doc?.text)return sendResponse({ok:false,error:'请先选择正文开始一次朗读。'});
       const stopping=stopAll(true),generation=_speakRequestGeneration;await stopping;
       if(doc.sourceTabId!=null){
@@ -752,7 +861,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const context=message.context;
     if(context?.scope!=='weread-body'||(_pageFollow.kind==='canvas'&&context?.kind!=='canvas')){sendResponse({ok:false,cancelled:true});return;}
     if(!context?.text?.trim()||context.text.length>50000||!context.id||(context.pageKey&&context.pageKey===_pageFollow.pageKey)){sendResponse({ok:false,cancelled:true});return;}
-    if(_pageFollow.flushingTail&&_isPlaying){_pageFollow.deferredPage=true;if(_readingDocument){_readingDocument.context.deferredPage=true;chrome.storage.session?.set({readingDocument:_readingDocument}).catch(()=>{});}sendResponse({ok:true,deferred:true});return;}
+    if(_pageFollow.flushingTail&&_isPlaying){_pageFollow.deferredPage=true;if(_readingDocument){_readingDocument.context.deferredPage=true;persistReadingSession().catch(()=>{});}sendResponse({ok:true,deferred:true});return;}
     (async()=>{
       const carry=_pageFollow?.tailReady?_pageFollow.pendingTail||'':'';
       const stopping=stopAll(true),generation=_speakRequestGeneration;await stopping;
@@ -776,7 +885,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if(message.type==='get-reading-state'){
     if(sender.tab&&!sender.url?.startsWith(chrome.runtime.getURL(''))){sendResponse({error:'Extension reader only'});return;}
-    (async()=>{if(!_readingDocument&&chrome.storage.session)_readingDocument=(await chrome.storage.session.get('readingDocument')).readingDocument||null;
+    (async()=>{await recoverPlaybackState();
       sendResponse({document:_readingDocument,playback:playbackStateForTab()});})();return true;
   }
   if(message.type==='read-document'){
@@ -811,14 +920,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "playback-ended") {
-    if(message.runId&&(_cancelledRuns.has(message.runId)||message.runId!==_playbackRunId))return;
-    finishPlayback();
+    handlePlaybackEvent(message,()=>finishPlayback());
     return;
   }
 
   if (message.type === "playback-error") {
-    if(message.runId&&(_cancelledRuns.has(message.runId)||message.runId!==_playbackRunId))return;
+    handlePlaybackEvent(message,()=>{
     const request = _activeEngineRequest;
+    const generation = _speakRequestGeneration;
+    revokePlaybackLease();
     _pageFollow=null;
     _isPlaying = false;
     _isPaused  = false;
@@ -831,9 +941,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     (async () => {
       const { fallback = true } = await chrome.storage.local.get("fallback");
+      if(generation!==_speakRequestGeneration)return;
       const label = engineLabel(message.engine || request?.settings?.engine);
     if (fallback && request?.text && !(request.settings?.engine === 'piper' && (request.settings?.voice === 'flash-default'||request.settings?.voice?.startsWith('cloud:')))) {
         console.warn(`${label} playback failed; falling back to browser TTS:`, message.error);
+        _playbackRunId=readingId();
+        _initializingRunId=_playbackRunId;
+        _playbackLease={runId:_playbackRunId,documentId:_readingDocument.id,engine:'browser',rate:_currentRate,volume:_currentVolume};
+        await persistReadingSession();
+        if(generation!==_speakRequestGeneration)return;
         speakWithBrowser(request.text, request.settings || {});
       } else {
         console.error(`${label} playback failed:`, message.error);
@@ -841,18 +957,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       notifyPlaybackState();
       }
     })().catch(err => console.error("[playback-error]", err));
+    });
     return;
   }
 
   if (message.type === "playback-progress") {
-    if(message.runId&&_cancelledRuns.has(message.runId))return;
+    handlePlaybackEvent(message,()=>{
     if(_sleepDeadline&&Date.now()>=_sleepDeadline){finishTimer();return;}
-    if(!_playbackRunId&&_readingDocument?.id===message.documentId){
-      _playbackRunId=message.runId||'';_playingSourceTabId=_readingDocument.sourceTabId;
-      if(_readingDocument.context?.followPage)_pageFollow={tabId:_playingSourceTabId,documentId:_readingDocument.id,pageKey:_readingDocument.context.pageKey,kind:_readingDocument.kind,pendingTail:_readingDocument.context.pendingTail||'',suppressAutoTurn:_readingDocument.context.suppressAutoTurn===true,flushingTail:_readingDocument.context.flushingTail===true,deferredPage:_readingDocument.context.deferredPage===true};
-    }
-    if(message.runId&&(_cancelledRuns.has(message.runId)||(_playbackRunId&&message.runId!==_playbackRunId)))return;
-    _isPlaying=true;if(typeof message.paused==='boolean')_isPaused=message.paused;
+    _isPlaying=true;
+    acceptPauseState(message.paused,message.pauseRevision);
     const current = Math.max(0, Number(message.current) || 0);
     const total = Math.max(0, Number(message.total) || 0);
     _playbackProgress = {
@@ -866,16 +979,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       start:message.start==null?_playbackProgress.start:message.start+(_readingDocument?.offset||0),
       end:message.end==null?_playbackProgress.end:message.end+(_readingDocument?.offset||0)
     };
-    if(_readingDocument&&message.start!=null){_readingDocument.resumeOffset=message.start+(_readingDocument.offset||0);chrome.storage.session?.set({readingDocument:_readingDocument}).catch(()=>{});}
+    if(_readingDocument&&message.start!=null){_readingDocument.resumeOffset=message.start+(_readingDocument.offset||0);persistReadingSession().catch(()=>{});}
     notifyPlaybackState();
+    });
     return;
   }
 
   // Content scripts use this once on startup; playback changes are pushed to
   // every tab so the overlay follows the user across normal webpages.
   if (message.type === "get-playback-state") {
-    sendResponse(playbackStateForTab(sender.tab?.id));
-    return; // synchronous
+    const tabId=sender.url?.startsWith(chrome.runtime.getURL(''))?null:sender.tab?.id;
+    recoverPlaybackState().then(()=>sendResponse(playbackStateForTab(tabId))).catch(()=>sendResponse(playbackStateForTab(tabId)));
+    return true;
   }
 
   // Test button (popup / options): speak with the given settings and report
@@ -911,12 +1026,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // deliberately NOT written back to the active profile - the profile keeps its
   // saved presets; this just nudges what's playing right now.
   if (message.type === "set-live-volume" || message.type === "set-live-rate") {
+    const generation=_speakRequestGeneration,runId=_playbackRunId;
     const isVolume = message.type === "set-live-volume";
     const value = isVolume
       ? Math.max(0, Math.min(2.0, message.volume ?? 1.0))
       : Math.max(0.5, Math.min(2.5, message.rate ?? 1.0));
 
     if (isVolume) _currentVolume = value; else _currentRate = value;
+    if(_playbackLease){if(isVolume)_playbackLease.volume=value;else _playbackLease.rate=value;persistReadingSession().catch(()=>{});}
 
     // Forward to the offscreen player for real-time adjustment. (The
     // browser-TTS engine can't change mid-utterance, so the overlay disables
@@ -927,9 +1044,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           contextTypes: ["OFFSCREEN_DOCUMENT"],
           documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)]
         }).catch(() => []);
+        if(generation!==_speakRequestGeneration||runId!==_playbackRunId||runId!==_engineDispatchRunId)return;
         if (existing.length > 0) {
           chrome.runtime.sendMessage(
-            isVolume ? { type: "set-volume", volume: value } : { type: "set-rate", rate: value }
+            isVolume ? { type: "set-volume", volume: value,runId } : { type: "set-rate", rate: value,runId }
           ).catch(() => {});
         }
       } catch (_) {}

@@ -32,6 +32,7 @@ SOURCE = INSTALL + (
     'test/background-module.test.mjs', 'test/cloud-voice.test.mjs',
     'test/engines.test.mjs', 'test/popup-reader-race.test.mjs',
     'test/reading.test.mjs', 'test/shared.test.mjs',
+    'test/media-lifecycle.test.mjs', 'test/worker-session.test.mjs',
     'test/browser-smoke.py',
     'desktop/test_desktop.py', 'desktop/test_recovery.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
     '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/config.yml',
