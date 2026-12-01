@@ -1,0 +1,70 @@
+"""Exercise the normal installer and uninstaller dialogs on a clean Windows CI user."""
+import ctypes
+import os
+import subprocess
+import time
+import winreg
+from pathlib import Path
+
+TITLE = 'VoiceDock · 看不动了，就听吧'
+KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceDockReader'
+user32 = ctypes.windll.user32
+user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+user32.FindWindowW.restype = ctypes.c_void_p
+user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+
+
+def wait_for(test, message, timeout=60):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = test()
+        if result:
+            return result
+        time.sleep(.2)
+    raise RuntimeError(message)
+
+
+def dialog(title, result):
+    handle = wait_for(lambda: user32.FindWindowW('#32770', title), f'Missing dialog: {title}')
+    user32.PostMessageW(handle, 0x111, result, 0)
+
+
+def registered():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY):
+            return True
+    except FileNotFoundError:
+        return False
+
+
+def main():
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or os.name != 'nt':
+        raise SystemExit('This test requires a clean Windows GitHub Actions runner.')
+    target = Path(os.environ['LOCALAPPDATA']) / 'Programs' / 'VoiceDockReader'
+    if target.exists() or registered():
+        raise SystemExit('Refusing to replace an existing VoiceDock installation.')
+    executable = Path(__file__).resolve().parents[1] / 'release' / 'VoiceDock.exe'
+    subprocess.Popen([str(executable)], creationflags=subprocess.CREATE_NO_WINDOW)
+    dialog('安装 VoiceDock', 1)
+    installed = target / 'VoiceDock.exe'
+    handle = wait_for(lambda: user32.FindWindowW(None, TITLE), 'Installed application did not open.')
+    assert installed.is_file() and (target / 'extension/manifest.json').is_file()
+    assert registered()
+    user32.PostMessageW(handle, 0x10, 0, 0)
+    wait_for(lambda: not user32.FindWindowW(None, TITLE), 'Installed window did not close.')
+    # The one-file bootloader can keep the installed EXE open briefly after Tk exits.
+    time.sleep(2)
+    data = Path(os.environ['LOCALAPPDATA']) / 'VoiceDockReader'
+    data.mkdir(exist_ok=True)
+    sentinel = data / 'installation-test-preserved.txt'
+    sentinel.write_text('Keep user preferences on uninstall.', encoding='utf-8')
+    subprocess.Popen([str(installed), '--uninstall'], creationflags=subprocess.CREATE_NO_WINDOW)
+    dialog('卸载 VoiceDock', 6)
+    wait_for(lambda: not target.exists() and not registered(), 'Uninstall did not remove program files and registration.', 90)
+    assert sentinel.read_text(encoding='utf-8') == 'Keep user preferences on uninstall.'
+    sentinel.unlink()
+    print('Native installation, normal desktop launch, window close, uninstall and user-data preservation passed.')
+
+
+if __name__ == '__main__':
+    main()
