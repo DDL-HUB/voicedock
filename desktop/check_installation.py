@@ -12,6 +12,8 @@ user32 = ctypes.windll.user32
 user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
 user32.FindWindowW.restype = ctypes.c_void_p
 user32.PostMessageW.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t]
+user32.GetDlgItem.argtypes = [ctypes.c_void_p, ctypes.c_int]
+user32.GetDlgItem.restype = ctypes.c_void_p
 
 
 def wait_for(test, message, timeout=60):
@@ -24,9 +26,14 @@ def wait_for(test, message, timeout=60):
     raise RuntimeError(message)
 
 
-def dialog(title, result):
+def dialog(title, result, single_ok=False):
     handle = wait_for(lambda: user32.FindWindowW('#32770', title), f'Missing dialog: {title}')
-    user32.PostMessageW(handle, 0x111, result, 0)
+    # Windows can assign IDCANCEL (2) to the only OK button in an informational box.
+    # Click the real control rather than sending a menu-style WM_COMMAND to the box.
+    button = wait_for(lambda: user32.GetDlgItem(handle, result) or
+                     (user32.GetDlgItem(handle, 2) if single_ok else None),
+                     f'Missing confirmation button: {title}')
+    user32.PostMessageW(button, 0xF5, 0, 0)
 
 
 def registered():
@@ -55,7 +62,7 @@ def main():
     assert duplicate.wait(timeout=30) == 0
     assert user32.FindWindowW(None, TITLE) == handle
     blocked = subprocess.Popen([str(installed), '--uninstall'], creationflags=subprocess.CREATE_NO_WINDOW)
-    dialog('VoiceDock 正在运行', 1)
+    dialog('VoiceDock 正在运行', 1, single_ok=True)
     assert blocked.wait(timeout=30) == 0
     assert installed.is_file() and registered()
     user32.PostMessageW(handle, 0x10, 0, 0)
