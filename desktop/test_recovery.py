@@ -4,7 +4,7 @@ import json
 import queue
 import tempfile
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -116,6 +116,7 @@ class InstallationRecoveryTests(unittest.TestCase):
         (self.installed / 'VoiceDock.exe').write_bytes(b'old runtime')
         (self.installed / 'extension/manifest.json').write_text('{"version":"old"}')
         self.stack.enter_context(patch.object(desktop, 'INSTALL_DIR', self.installed))
+        self.stack.enter_context(patch.object(desktop, 'installation_metadata', side_effect=lambda _paths: nullcontext(lambda: None)))
         self.stack.enter_context(patch.object(desktop, 'BUNDLE', self.bundle))
         self.stack.enter_context(patch.object(desktop.sys, 'executable', str(self.source)))
         for module, name in ((desktop.tk,'Tk'),(desktop.subprocess,'run'),(desktop.winreg,'CreateKey'),

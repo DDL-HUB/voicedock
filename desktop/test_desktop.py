@@ -3,6 +3,7 @@ import importlib.util
 import queue
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -34,6 +35,7 @@ class DesktopTests(unittest.TestCase):
             executable.write_bytes(b'installer fixture')
             destination = root / 'installed'
             with patch.object(desktop, 'INSTALL_DIR', destination), patch.object(desktop, 'BUNDLE', source), \
+                    patch.object(desktop, 'installation_metadata', return_value=nullcontext(lambda: None)), \
                     patch.object(desktop.sys, 'executable', str(executable)), \
                     patch.object(desktop.tk, 'Tk'), patch.object(desktop.messagebox, 'askokcancel', return_value=True), \
                     patch.object(desktop.subprocess, 'run') as shortcuts, \
