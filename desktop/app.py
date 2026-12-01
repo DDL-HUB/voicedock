@@ -1,5 +1,7 @@
 """Windows desktop controller and per-user installer for VoiceDock."""
 import json
+import ctypes
+import hashlib
 import http.client
 import os
 import queue
@@ -25,9 +27,44 @@ UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceDockR
 BUNDLE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
 
 
+def instance_name():
+    identity = hashlib.sha256(str(cloud_credentials.DATA_DIR.resolve()).lower().encode()).hexdigest()[:16]
+    return 'Local\\VoiceDockReader-' + identity
+
+
+def take_instance_lock():
+    kernel = ctypes.windll.kernel32
+    kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel.CreateMutexW.restype = ctypes.c_void_p
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    handle = kernel.CreateMutexW(None, False, instance_name())
+    if not handle:
+        raise OSError('Unable to create the desktop instance lock.')
+    if kernel.GetLastError() == 183:
+        kernel.CloseHandle(handle)
+        return None
+    return handle
+
+
+def desktop_running():
+    kernel = ctypes.windll.kernel32
+    kernel.OpenMutexW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
+    kernel.OpenMutexW.restype = ctypes.c_void_p
+    handle = kernel.OpenMutexW(0x100000, False, instance_name())
+    if not handle:
+        return False
+    kernel.CloseHandle.argtypes = [ctypes.c_void_p]
+    kernel.CloseHandle(handle)
+    return True
+
+
 def install():
     root = tk.Tk()
     root.withdraw()
+    if desktop_running():
+        messagebox.showinfo('VoiceDock 正在运行', '请先退出已打开的 VoiceDock，再重新安装或更新。')
+        root.destroy()
+        return
     if not messagebox.askokcancel('安装 VoiceDock', '将为当前用户安装 VoiceDock，并创建桌面和开始菜单快捷方式。'):
         root.destroy()
         return
@@ -261,6 +298,18 @@ def main():
     if frozen and not smoke and Path(sys.executable).resolve().parent != INSTALL_DIR.resolve():
         install()
         return
+    lock = take_instance_lock()
+    if lock is None:
+        user32 = ctypes.windll.user32
+        user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+        user32.FindWindowW.restype = ctypes.c_void_p
+        handle = user32.FindWindowW(None, 'VoiceDock · 看不动了，就听吧')
+        if handle:
+            user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            user32.ShowWindow(handle, 9)
+            user32.SetForegroundWindow(handle)
+        return
     root = tk.Tk()
     if smoke:
         root.withdraw()
@@ -280,8 +329,12 @@ def main():
             root.destroy()
         root.after(8000, finish_smoke)
         root.mainloop()
+        ctypes.windll.kernel32.CloseHandle(lock)
         return
-    root.mainloop()
+    try:
+        root.mainloop()
+    finally:
+        ctypes.windll.kernel32.CloseHandle(lock)
 
 
 if __name__ == '__main__':

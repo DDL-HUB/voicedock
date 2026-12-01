@@ -12,6 +12,16 @@ spec.loader.exec_module(desktop)
 
 
 class DesktopTests(unittest.TestCase):
+    def test_duplicate_instance_is_rejected_and_exit_releases_the_lock(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(desktop.cloud_credentials, 'DATA_DIR', Path(directory)):
+            first = desktop.take_instance_lock()
+            self.assertTrue(first)
+            try:
+                self.assertTrue(desktop.desktop_running())
+                self.assertIsNone(desktop.take_instance_lock())
+            finally:
+                desktop.ctypes.windll.kernel32.CloseHandle(first)
+            self.assertFalse(desktop.desktop_running())
     def test_install_copies_runtime_and_extension_and_registers_uninstall(self):
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)

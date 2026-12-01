@@ -58,12 +58,20 @@ def main():
     data.mkdir(exist_ok=True)
     sentinel = data / 'installation-test-preserved.txt'
     sentinel.write_text('Keep user preferences on uninstall.', encoding='utf-8')
+    # Reinstall through the same entry point used for downloaded updates.
+    subprocess.Popen([str(executable)], creationflags=subprocess.CREATE_NO_WINDOW)
+    dialog('安装 VoiceDock', 1)
+    handle = wait_for(lambda: user32.FindWindowW(None, TITLE), 'Updated application did not open.')
+    assert sentinel.is_file()
+    user32.PostMessageW(handle, 0x10, 0, 0)
+    wait_for(lambda: not user32.FindWindowW(None, TITLE), 'Updated window did not close.')
+    time.sleep(2)
     subprocess.Popen([str(installed), '--uninstall'], creationflags=subprocess.CREATE_NO_WINDOW)
     dialog('卸载 VoiceDock', 6)
     wait_for(lambda: not target.exists() and not registered(), 'Uninstall did not remove program files and registration.', 90)
     assert sentinel.read_text(encoding='utf-8') == 'Keep user preferences on uninstall.'
     sentinel.unlink()
-    print('Native installation, normal desktop launch, window close, uninstall and user-data preservation passed.')
+    print('Native install, desktop launch, reinstall/update, close, uninstall and data preservation passed.')
 
 
 if __name__ == '__main__':
