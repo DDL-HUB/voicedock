@@ -3,6 +3,7 @@
 // This runs in a real DOM context, unlike the service worker.
 
 let currentAudio = null;
+let currentResumePlay=null,currentPausePlay=null;
 let currentBlobUrl = null;
 let rejectCurrentPlay = null;    // C1: lets stopCurrentAudio() settle a pending playBlob() Promise
 let currentDisconnectNodes = null; // stores the active chunk's disconnectNodes so stopCurrentAudio can call it
@@ -16,7 +17,16 @@ let currentVolume = 1.0; // updated by speak-text and set-volume; used for per-c
 let currentRate = 1.0;   // updated by speak-text and set-rate; applied live + to later chunks
 let currentEngine = "piper"; // engine of the active speak-text request
 let currentDocumentId='',currentRunId='',playbackTick=null;
-let currentGapMs=0;
+let currentGapMs=0,currentPauseRevision=0;
+const pauseWaiters=new Set();
+function waitWhilePaused(live){
+  if(!isPaused||!live())return Promise.resolve();
+  return new Promise(resolve=>{
+    const wake=()=>{if(!isPaused||!live()){pauseWaiters.delete(wake);resolve();}};
+    pauseWaiters.add(wake);
+  });
+}
+function wakePausedQueues(){for(const wake of pauseWaiters)wake();}
 async function waitSentenceGap(live){
   let elapsed=0,last=Date.now();
   while(live()&&elapsed<currentGapMs){await new Promise(r=>setTimeout(r,20));const now=Date.now();if(!isPaused)elapsed+=now-last;last=now;}
@@ -33,7 +43,7 @@ function sendProgress(current, total, label = "",extra={}) {
     total,
     percent: total > 0 ? current / total : null,
     label
-    ,documentId:currentDocumentId,runId:currentRunId,paused:isPaused,...extra
+    ,documentId:currentDocumentId,runId:currentRunId,paused:isPaused,pauseRevision:currentPauseRevision,...extra
   }).catch(() => {});
 }
 
@@ -77,8 +87,7 @@ function splitIntoChunks(text, maxLength = 350, firstMaxLength = 140, mode='sent
 }
 
 // ─── Fetch Audio from the local engine ────────────────────────────────────────
-// V2 fix: 30s per-chunk timeout so a server that accepts TCP but stalls never
-// leaves the queue hanging indefinitely.
+// Bound synthesis waiting, including cached recovery and intentional cancellation.
 const FETCH_TIMEOUT_MS = 125_000;
 
 // In-flight fetches so a stop (or a new speak request) can abort a prefetch
@@ -133,16 +142,6 @@ async function fetchEngineAudio(text, ttsUrl, voice = "", engine = currentEngine
     activeFetches.delete(controller);
   }
 
-  if (!response.ok) {
-    let details = "";
-    try {
-      const body = await response.json();
-      details = body.error || "";
-    } catch (_) {}
-    throw new Error(`${engineLabel(engine)} server error ${response.status}${details ? ": " + details : ""}`);
-  }
-
-  return response.blob();
 }
 
 // ─── Play a Single Audio Blob ─────────────────────────────────────────────────
@@ -152,86 +151,64 @@ async function fetchEngineAudio(text, ttsUrl, voice = "", engine = currentEngine
 // C6: accepts rate and applies it via audio.playbackRate.
 function playBlob(blob, volume = 1.0, rate = 1.0,onStarted=()=>{},live=()=>true) {
   return new Promise((resolve, reject) => {
-    // Settle any prior pending playBlob (guard against concurrent calls)
     stopCurrentAudio();
-
-    // Register our reject so stopCurrentAudio can settle this Promise
-    rejectCurrentPlay = reject;
-
-    const url = URL.createObjectURL(blob);
-    currentBlobUrl = url;
-    currentAudio = new Audio(url);
-    const audio=currentAudio;
-    let started=false;
-    audio.onplaying=()=>{if(currentAudio===audio&&live()){started=true;onStarted();}};
-    playbackTick=setInterval(()=>{if(started&&currentAudio===audio&&live())onStarted();},1000);
-    currentAudio.playbackRate = Math.max(0.1, Math.min(4.0, rate));
-
-    // Volume via Web Audio API GainNode - allows values > 1.0 for boost.
-    // Standard audio.volume is capped at 1.0; GainNode has no upper limit.
-    if (!audioCtx || audioCtx.state === "closed") {
-      audioCtx = new AudioContext();
-    }
-    const source = audioCtx.createMediaElementSource(currentAudio);
-    const gain   = audioCtx.createGain();
-    gain.gain.value = Math.max(0, volume);
-    source.connect(gain);
-    gain.connect(audioCtx.destination);
-    audioCtx.resume().catch(() => {});
-    currentGainNode = gain; // expose so set-volume can adjust in real-time
-
-    // Disconnect Web Audio nodes after use to prevent accumulating dead nodes
-    // on the shared AudioContext across chunks. Each playBlob call creates a
-    // new source+gain pair; without disconnect they linger until the context
-    // is GC'd, which may never happen during a long session.
-    let nodesDisconnected = false;
-    function disconnectNodes() {
-      if (nodesDisconnected) return;
-      nodesDisconnected = true;
-      if (currentGainNode === gain) currentGainNode = null; // clear only if still this chunk's node
-      currentDisconnectNodes = null; // clear module-level ref once called
-      try { source.disconnect(); } catch (_) {}
-      try { gain.disconnect();  } catch (_) {}
-    }
-    // Expose to stopCurrentAudio() so it can disconnect nodes when stop is
-    // called mid-playback (onended/onerror/play.catch won't fire on a pause).
-    currentDisconnectNodes = disconnectNodes;
-
-    currentAudio.onended = () => {
-      if(currentAudio!==audio)return;
-      clearInterval(playbackTick);playbackTick=null;
-      rejectCurrentPlay = null;
-      disconnectNodes();
-      URL.revokeObjectURL(url);
-      currentBlobUrl = null;
-      currentAudio = null;
-      resolve();
+    let audio=null,url=null,source=null,gain=null,tick=null,settled=false,attempt=0;
+    const cancel=error=>finish(error);
+    const disconnect=()=>{
+      try{source?.disconnect();}catch(_){}
+      try{gain?.disconnect();}catch(_){}
+      if(currentGainNode===gain)currentGainNode=null;
+      if(currentDisconnectNodes===disconnect)currentDisconnectNodes=null;
     };
-
-    // C5 fix: e is a plain Event; the actual error lives at e.target.error (MediaError)
-    currentAudio.onerror = (e) => {
-      if(currentAudio!==audio)return;
-      clearInterval(playbackTick);playbackTick=null;
-      rejectCurrentPlay = null;
-      disconnectNodes();
-      URL.revokeObjectURL(url);
-      currentBlobUrl = null;
-      currentAudio = null;
-      const mediaErr = e.target?.error;
-      const msg =
-        mediaErr?.message ||
-        (mediaErr?.code != null ? `MediaError code ${mediaErr.code}` : null) ||
-        "unknown audio error";
-      reject(new Error("Audio playback error: " + msg));
-    };
-
-    currentAudio.play().catch((err) => {
-      if(currentAudio!==audio)return;
-      clearInterval(playbackTick);playbackTick=null;
-      rejectCurrentPlay = null;
-      disconnectNodes();
-      reject(err);
-    });
+    function finish(error){
+      if(settled)return;settled=true;attempt++;
+      clearInterval(tick);if(playbackTick===tick)playbackTick=null;
+      if(rejectCurrentPlay===cancel)rejectCurrentPlay=null;
+      if(currentResumePlay===resume)currentResumePlay=null;
+      if(currentPausePlay===pause)currentPausePlay=null;
+      if(audio){
+        audio.onended=null;audio.onerror=null;audio.onplaying=null;
+        try{audio.pause();audio.removeAttribute('src');audio.load();}catch(_){}
+        if(currentAudio===audio)currentAudio=null;
+      }
+      if(url){URL.revokeObjectURL(url);if(currentBlobUrl===url)currentBlobUrl=null;}
+      disconnect();
+      if(error)reject(error);else resolve();
+    }
+    function resume(){
+      if(settled||!live())return;
+      const revision=++attempt;
+      try{
+        Promise.resolve(audio.play()).catch(error=>{
+          if(settled||revision!==attempt||!live())return;
+          if(isPaused&&error.name==='AbortError')return;
+          finish(error);
+        });
+      }catch(error){finish(error);}
+    }
+    function pause(){attempt++;audio?.pause();}
+    rejectCurrentPlay=cancel;
+    try{
+      url=URL.createObjectURL(blob);currentBlobUrl=url;
+      audio=new Audio(url);currentAudio=audio;
+      audio.playbackRate=Math.max(0.1,Math.min(4.0,rate));
+      if(!audioCtx||audioCtx.state==='closed')audioCtx=new AudioContext();
+      source=audioCtx.createMediaElementSource(audio);gain=audioCtx.createGain();
+      gain.gain.value=Math.max(0,volume);source.connect(gain);gain.connect(audioCtx.destination);
+      currentGainNode=gain;currentDisconnectNodes=disconnect;
+      currentResumePlay=resume;currentPausePlay=pause;
+      Promise.resolve(audioCtx.resume()).catch(error=>{if(!settled&&live())finish(error);});
+      let started=false;
+      audio.onplaying=()=>{if(currentAudio===audio&&live()&&!isPaused){started=true;onStarted();}};
+      tick=setInterval(()=>{if(started&&currentAudio===audio&&live())onStarted();},1000);
+      playbackTick=tick;
+      audio.onended=()=>finish();
+      audio.onerror=event=>{
+        const detail=event.target?.error;
+        finish(new Error('Audio playback error: '+(detail?.message||('MediaError code '+(detail?.code??'unknown')))));
+      };
+      resume();
+    }catch(error){finish(error);}
   });
 }
 
@@ -270,9 +247,11 @@ function stopCurrentAudio() {
 
 // ─── Stop and Clear Queue ─────────────────────────────────────────────────────
 function stopAll() {
+  playGeneration++;
   playbackQueue = [];
   isPlaying = false;
   isPaused  = false;
+  wakePausedQueues();
   abortPendingFetches(); // cancel any prefetch still synthesizing on the server
   stopCurrentAudio();
 }
@@ -293,6 +272,7 @@ async function playQueue(chunks, ttsUrl, voice, engine, generation,units=[],brid
   sendProgress(0, totalChunks, "正在准备…",{phase:'waiting'});
 
   const live = () => isPlaying && playGeneration === generation;
+  if(isPaused){await waitWhilePaused(live);if(!live())return;}
 
   // Pipeline: synthesize chunk i+1 while chunk i plays, so there's no gap
   // between chunks and the rest is fetched while audio is already going. The
@@ -320,21 +300,12 @@ async function playQueue(chunks, ttsUrl, voice, engine, generation,units=[],brid
     const { blob, err } = await pending;
     if (!live()) break;
     if (err) { reportError(err); break; }
-    // Kick off the next synthesis immediately so it overlaps this chunk.
-    if (i + 1 < totalChunks) pending = fetchChunk(i + 1);
-
-    if (err) { reportError(err); break; }
-    if (!live()) break;
-
-    // Between-chunk pause: wait until resume-audio clears the flag
     if (isPaused) {
-      await new Promise(resolve => {
-        const check = setInterval(() => {
-          if (!isPaused || !live()) { clearInterval(check); resolve(); }
-        }, 100);
-      });
+      await waitWhilePaused(live);
       if (!live()) break;
     }
+    // Prefetch only after pause has cleared, then overlap it with this audio.
+    if (i + 1 < totalChunks) pending = fetchChunk(i + 1);
 
     try {
       // Read the live module values so volume/speed changes from the overlay
@@ -351,6 +322,7 @@ async function playQueue(chunks, ttsUrl, voice, engine, generation,units=[],brid
 
   // Only reset isPlaying if we're still the active generation
   if (playGeneration === generation) {
+    if(failed){abortPendingFetches();stopCurrentAudio();}
     isPlaying = false;
     isPaused  = false;
     if (!failed) {
@@ -362,27 +334,38 @@ async function playQueue(chunks, ttsUrl, voice, engine, generation,units=[],brid
 
 // ─── Message Handler ──────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if(message.type==='get-audio-state'){
+    sendResponse({isPlaying,isPaused,runId:currentRunId,documentId:currentDocumentId,pauseRevision:currentPauseRevision,
+      fetching:activeFetches.size,audioContextState:audioCtx?.state||'none',
+      media:currentAudio?{readyState:currentAudio.readyState,networkState:currentAudio.networkState,paused:currentAudio.paused,currentTime:currentAudio.currentTime}:null});return;
+  }
+  if(message.runId&&message.type!=='speak-text'&&message.runId!==currentRunId)return;
   if(message.type==='set-gap'){currentGapMs=Math.max(0,Math.min(2000,Number(message.gapMs)||0));return;}
   if (message.type === "stop-audio") {
     stopAll();
-    return; // no async response needed
+    sendResponse({ok:true});return;
   }
 
   if (message.type === "pause-audio") {
+    if(message.pauseRevision!=null&&message.pauseRevision<currentPauseRevision)return;
+    currentPauseRevision=message.pauseRevision??currentPauseRevision;
     if (isPlaying) {
       isPaused = true;                             // set regardless of whether a chunk is mid-play
       if (currentAudio && !currentAudio.paused) {
-        currentAudio.pause();
+        if(currentPausePlay)currentPausePlay();else currentAudio.pause();
       }
     }
     return;
   }
 
   if (message.type === "resume-audio") {
+    if(message.pauseRevision!=null&&message.pauseRevision<currentPauseRevision)return;
+    currentPauseRevision=message.pauseRevision??currentPauseRevision;
     if (isPaused) {
       isPaused = false;
+      wakePausedQueues();
       if (currentAudio && currentAudio.paused) {
-        currentAudio.play().catch(() => {});
+        if(currentResumePlay)currentResumePlay();
       }
       // If currentAudio is null the queue is between chunks; it will check isPaused
       // before calling playBlob and resume naturally.
@@ -408,13 +391,14 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message.type === "speak-text") {
     const { text, ttsUrl, engine = "piper", volume = 1.0, rate = 1.0, voice = "" } = message;
     currentDocumentId=message.documentId||'';currentRunId=message.runId||'';
+    currentPauseRevision=Number(message.pauseRevision)||0;
     currentVolume = volume; // live value; playQueue reads this for each chunk
     currentGapMs=Math.max(0,Math.min(2000,Number(message.gapMs)||0));
     currentRate = rate;     // live value; playQueue reads this for each chunk
 
     // Stop previous playback and bump generation so stale queues self-terminate
     stopAll();
-    playGeneration++;
+    isPaused=message.paused===true;
     const gen = playGeneration;
     currentEngine = engine;
 

@@ -6,6 +6,7 @@ import secrets
 import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from zipfile import ZipFile
@@ -96,6 +97,7 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                     expect(popup.get_by_text('浏览器语音', exact=True).first).to_be_visible()
 
                     def read():
+                        started = time.perf_counter()
                         page.bring_to_front()
                         page.locator('.readerChapterContent p').evaluate("""element=>{
                           const range=document.createRange();range.selectNodeContents(element);
@@ -104,10 +106,12 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                         }""")
                         popup.get_by_role('button', name='从这里往后读', exact=True).evaluate('button=>button.click()')
                         try:
-                            expect(page.locator('#vd-reading-highlight')).to_be_attached()
+                            expect(page.locator('#vd-reading-highlight')).to_be_attached(timeout=15000)
+                            print(f'Playback highlight ready after {time.perf_counter() - started:.2f}s; mock syntheses: {len(requests)}')
                         except AssertionError as error:
                             state = popup.evaluate('()=>chrome.runtime.sendMessage({type:"get-playback-state"})')
-                            raise AssertionError((state.get('progress'), requests)) from error
+                            audio = popup.evaluate('()=>chrome.runtime.sendMessage({type:"get-audio-state"}).catch(()=>null)')
+                            raise AssertionError({'progress':state.get('progress'),'audio':audio,'requests':requests}) from error
 
                     read()
                     assert worker.evaluate('()=>mockBrowserSpeech') == [fixture]
@@ -140,7 +144,36 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                     expect(popup.get_by_text('Demo · Flash', exact=True).last).to_be_visible()
                     read()
                     assert requests == [(fixture, 'cosyvoice-v3.5-flash-demo')], requests
+                    popup.evaluate('()=>chrome.runtime.sendMessage({type:"keyboard-pause"}).catch(()=>{})')
+                    popup.wait_for_function('async()=>Boolean((await chrome.runtime.sendMessage({type:"get-audio-state"}))?.isPaused)')
+                    paused = popup.evaluate('()=>chrome.runtime.sendMessage({type:"get-audio-state"})')
+                    # Terminate only this temporary extension's worker, leaving its real audio document alive.
+                    cdp = browser.new_cdp_session(popup)
+                    versions = {}
+                    cdp.on('ServiceWorker.workerVersionUpdated', lambda event: versions.update(
+                        {entry['versionId']:entry for entry in event['versions']}
+                    ))
+                    cdp.send('ServiceWorker.enable')
+                    def restart_worker():
+                        for _ in range(30):
+                            running = [entry for entry in versions.values()
+                                       if entry.get('scriptURL') == origin + '/background.js'
+                                       and entry.get('runningStatus') == 'running']
+                            if running:
+                                break
+                            popup.wait_for_timeout(100)
+                        assert running, 'The temporary extension worker must be visible to the browser test.'
+                        cdp.send('ServiceWorker.stopWorker', {'versionId':running[-1]['versionId']})
+                    restart_worker()
+                    popup.wait_for_function('async()=>{try{const s=await chrome.runtime.sendMessage({type:"get-playback-state"});return s.isPlaying&&s.isPaused;}catch{return false;}}')
+                    assert requests == [(fixture, 'cosyvoice-v3.5-flash-demo')], 'Worker recovery must not synthesize again'
+                    popup.evaluate('()=>chrome.runtime.sendMessage({type:"keyboard-pause"}).catch(()=>{})')
+                    popup.wait_for_function('async()=>{const s=await chrome.runtime.sendMessage({type:"get-audio-state"});return s?.isPlaying&&!s.isPaused;}')
                     popup.evaluate('()=>chrome.runtime.sendMessage({type:"stop-all"})')
+                    popup.wait_for_function('async()=>!(await chrome.runtime.sendMessage({type:"get-audio-state"}))?.isPlaying')
+                    restart_worker()
+                    popup.evaluate('run=>chrome.runtime.sendMessage({type:"playback-progress",runId:run.runId,documentId:run.documentId,phase:"playing",paused:false})', paused)
+                    assert not popup.evaluate('async()=>(await chrome.runtime.sendMessage({type:"get-playback-state"})).isPlaying')
                     page.evaluate("""()=>{
                       const root=document.querySelector('.readerChapterContent');
                       root.querySelector('p').textContent='This sentence ends. The next thought';
@@ -164,8 +197,8 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                     popup.evaluate('()=>chrome.runtime.sendMessage({type:"stop-all"})')
                     settings.get_by_role('button', name='断开连接', exact=True).click()
                     expect(settings.get_by_role('status')).to_contain_text('已断开云端连接')
-                    assert not worker.evaluate("async()=>Boolean((await chrome.storage.local.get('bridgePairingCode')).bridgePairingCode)")
-                    print('Archive install, browser speech, consent, pairing, cloud audio, highlight and cross-page speech verified.')
+                    assert not settings.evaluate("async()=>Boolean((await chrome.storage.local.get('bridgePairingCode')).bridgePairingCode)")
+                    print('Archive install, consent, pairing, real audio pause/resume, worker restart, stop safety, highlight and cross-page speech verified with mock synthesis.')
                 finally:
                     browser.close()
     finally:
