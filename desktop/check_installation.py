@@ -50,6 +50,14 @@ def main():
     handle = wait_for(lambda: user32.FindWindowW(None, TITLE), 'Installed application did not open.')
     assert installed.is_file() and (target / 'extension/manifest.json').is_file()
     assert registered()
+    # Duplicate launches focus the existing window; running programs cannot be uninstalled.
+    duplicate = subprocess.Popen([str(installed)], creationflags=subprocess.CREATE_NO_WINDOW)
+    assert duplicate.wait(timeout=30) == 0
+    assert user32.FindWindowW(None, TITLE) == handle
+    blocked = subprocess.Popen([str(installed), '--uninstall'], creationflags=subprocess.CREATE_NO_WINDOW)
+    dialog('VoiceDock 正在运行', 1)
+    assert blocked.wait(timeout=30) == 0
+    assert installed.is_file() and registered()
     user32.PostMessageW(handle, 0x10, 0, 0)
     wait_for(lambda: not user32.FindWindowW(None, TITLE), 'Installed window did not close.')
     # The one-file bootloader can keep the installed EXE open briefly after Tk exits.
@@ -71,7 +79,7 @@ def main():
     wait_for(lambda: not target.exists() and not registered(), 'Uninstall did not remove program files and registration.', 90)
     assert sentinel.read_text(encoding='utf-8') == 'Keep user preferences on uninstall.'
     sentinel.unlink()
-    print('Native install, desktop launch, reinstall/update, close, uninstall and data preservation passed.')
+    print('Native install, single-instance launch, running uninstall prevention, reinstall/update, close, uninstall and data preservation passed.')
 
 
 if __name__ == '__main__':

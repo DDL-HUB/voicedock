@@ -18,19 +18,24 @@
       </div>
     </section>
     <section>
+      <h2>阅读界面</h2>
+      <label><input id="reader-ball" type="checkbox"> 显示网页朗读悬浮球</label>
+      <p>默认关闭。开启后可在微信读书阅读页及其全屏模式中控制朗读；关闭后仍可用工具栏插件和右键菜单。</p>
+    </section>
+    <section>
       <h2>CosyVoice Flash</h2>
-      <p>在 Windows 上运行安装包中的 <code>setup-cloud.cmd</code>，输入你自己的阿里云百炼 API Key。运行 <code>start-cloud.cmd</code> 后，把安装时显示的本机连接码填在这里。</p>
+      <p>打开 Windows 桌面程序，填写你自己的百炼 API Key，点击「保存并启动」，再复制本机连接码填到这里。源码脚本用户也可使用 <code>setup-cloud.cmd</code> 和 <code>start-cloud.cmd</code>。</p>
       <form id="connection-form">
         <label for="pairing-code">本机连接码</label>
         <input id="pairing-code" type="password" autocomplete="off" required minlength="43" maxlength="43" pattern="[A-Za-z0-9_\-]{43}">
-        <label class="consent"><input type="checkbox" required> 我同意使用 Flash 时将朗读文字发送给阿里云，并由我的百炼账号承担合成费用。</label>
+        <label class="consent"><input id="consent" type="checkbox" required> 我同意使用 Flash 时将朗读文字发送给阿里云，并由我的百炼账号承担合成费用。</label>
         <div class="actions"><button type="submit" class="primary">连接服务</button><button id="disconnect" type="button">断开连接</button></div>
       </form>
       <p id="status" role="status"></p>
     </section>
     <section>
       <h2>使用方法</h2>
-      <p>在网页选中文字，再从工具栏打开扩展。微信读书阅读页也可以使用页面上的「读」按钮。连接 Flash 后，在弹窗中同步并选择自己账号里的音色。</p>
+      <p>在网页选中文字，再从工具栏打开扩展。需要「读」按钮时，可在上方开启悬浮球。连接 Flash 后，在弹窗中同步并选择自己账号里的音色。</p>
       <p>扩展使用你的选区和阅读页正文来朗读及高亮。云端模式把文字交给本机服务，再由本机服务向阿里云发起合成。浏览器语音由系统或浏览器提供。</p>
     </section>
   </main>

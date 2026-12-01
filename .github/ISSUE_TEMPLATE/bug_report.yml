@@ -1,0 +1,32 @@
+name: 问题反馈
+description: 播放、页面适配、安装或连接问题
+body:
+  - type: markdown
+    attributes:
+      value: 请勿上传 API Key、本机连接码、私人书页或音频。安全漏洞请使用仓库 Security 的私密报告入口。
+  - type: input
+    id: version
+    attributes:
+      label: VoiceDock 版本
+      placeholder: 例如 1.2.1，EXE 或 Python 入口
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Windows 和浏览器版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 复现步骤与预期行为
+      description: 如涉及微信读书，请说明单页或双页、滚动或翻页、是否全屏。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 错误提示或脱敏诊断
+      description: 桌面窗口可复制诊断信息，请在提交前核对内容。
+      render: json

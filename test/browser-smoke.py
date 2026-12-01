@@ -35,11 +35,16 @@ server.cloud_provider.public_voices = lambda: [voice]
 server.cloud_provider.sync_voices = lambda: [voice]
 server.cloud_provider.synthesize = synthesize
 
-fixture = 'A reader opens a book. This is a second sentence.'
+fixture = ('A reader opens a book and finds a little room to breathe. '
+           'Some ideas are easier to follow when we can listen at our own pace. '
+           'We can pause, look back at the highlighted paragraph, and begin again when we are ready.')
 url = 'https://weread.qq.com/web/reader/release-smoke'
 edge = Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / 'Microsoft/Edge/Application/msedge.exe'
 version = json.loads((ROOT / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
 archive = ROOT / 'release' / f'VoiceDock-{version}-windows.zip'
+screenshots = Path(os.environ['VOICEDOCK_SCREENSHOTS']) if os.environ.get('VOICEDOCK_SCREENSHOTS') else None
+if screenshots:
+    screenshots.mkdir(parents=True, exist_ok=True)
 
 with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as bridge:
     bridge.pairing_code = secrets.token_urlsafe(32)
@@ -57,12 +62,21 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                         '--load-extension=' + str(extension),
                         '--disable-extensions-except=' + str(extension),
                         '--autoplay-policy=no-user-gesture-required',
-                    ]
+                    ], viewport={'width':1280,'height':800}
                 )
                 try:
                     browser.route(url, lambda route: route.fulfill(
                         content_type='text/html; charset=utf-8',
-                        body=f'<div class="readerChapterContent"><p>{fixture}</p></div>'
+                        body=f'''<style>
+                        body{{margin:0;background:#f5f3ef;color:#292332;font-family:system-ui,'Microsoft YaHei',sans-serif}}
+                        header{{margin:64px 72px 32px}}header small{{color:#786986;letter-spacing:2px}}
+                        h1{{font-size:42px;margin:20px 0}}header p{{color:#746b7b;font-size:17px}}
+                        article{{margin:36px 72px;max-width:680px;padding:36px;background:white;border-radius:16px}}
+                        article p{{font:26px/1.95 Georgia,serif;margin:0}}footer{{margin:30px 72px;color:#786986;font-size:14px}}
+                        </style><header><small>VOICEDOCK · 网页朗读</small><h1>看不动了，就听吧。</h1>
+                        <p>选中文字，从这里往后读。抬眼就能找到进度。</p></header>
+                        <article class="readerChapterContent"><p>{fixture}</p></article>
+                        <footer>界面演示 · 原创示例文字 · 浏览器模拟播放，不代表云端音质</footer>'''
                     ))
                     worker = browser.service_workers[0] if browser.service_workers else browser.wait_for_event('serviceworker')
                     extension_id = worker.url.split('/')[2]
@@ -76,6 +90,7 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                     }""")
                     page = browser.new_page()
                     page.goto(url)
+                    expect(page.locator('#voicedock-ball')).to_have_count(0)
                     popup = browser.new_page()
                     popup.goto(origin + '/popup.html')
                     expect(popup.get_by_text('浏览器语音', exact=True).first).to_be_visible()
@@ -101,8 +116,22 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
 
                     settings = browser.new_page()
                     settings.goto(origin + '/options.html')
+                    ball = settings.get_by_label('显示网页朗读悬浮球')
+                    expect(ball).not_to_be_checked()
+                    ball.check()
+                    expect(page.locator('#voicedock-ball')).to_be_visible()
+                    if screenshots:
+                        page.locator('#voicedock-ball').get_by_role('button', name='打开朗读控制').click()
+                        read()
+                        expect(page.locator('#voicedock-ball').get_by_role('button', name='暂停', exact=True)).to_be_enabled()
+                        page.locator('h1').click()
+                        page.screenshot(path=str(screenshots / 'page-reading.png'))
+                        popup.evaluate('()=>chrome.runtime.sendMessage({type:"stop-all"})')
+                        settings.screenshot(path=str(screenshots / 'settings.png'))
+                    ball.uncheck()
+                    expect(page.locator('#voicedock-ball')).to_have_count(0)
                     settings.get_by_label('本机连接码').fill(bridge.pairing_code)
-                    settings.get_by_role('checkbox').check()
+                    settings.locator('#consent').check()
                     settings.get_by_role('button', name='连接服务', exact=True).click()
                     expect(settings.get_by_role('status')).to_contain_text('连接成功')
                     popup.reload()

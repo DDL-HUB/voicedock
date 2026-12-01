@@ -14,7 +14,8 @@ async function profileState() {
 
 async function refresh() {
   const { active } = await profileState();
-  const { bridgePairingCode } = await chrome.storage.local.get('bridgePairingCode');
+  const { bridgePairingCode, readerBallEnabled } = await chrome.storage.local.get(['bridgePairingCode','readerBallEnabled']);
+  byId('reader-ball').checked = readerBallEnabled === true;
   byId('active-profile').textContent = active.name;
   byId('disconnect').disabled = !bridgePairingCode;
 }
@@ -51,7 +52,7 @@ form.addEventListener('submit', async event => {
       return;
     }
     if (!response.ok || (await response.json()).version !== 'flash') {
-      status.textContent = '无法连接 VoiceDock 云端服务。请运行 start-cloud.cmd。';
+      status.textContent = '无法连接本机服务。请打开 VoiceDock 桌面窗口并启动服务。';
       return;
     }
     await chrome.storage.local.set({ bridgePairingCode: pairingCode });
@@ -59,7 +60,7 @@ form.addEventListener('submit', async event => {
     status.textContent = '连接成功。打开扩展，点击「同步平台音色」并选择音色。';
     await refresh();
   } catch (_) {
-    status.textContent = '本机服务未响应。请运行 start-cloud.cmd 后重试。';
+    status.textContent = '本机服务未响应。请打开 VoiceDock 桌面窗口，启动服务后重试。';
   } finally {
     busy = false;
     submit.disabled = false;
@@ -68,6 +69,10 @@ form.addEventListener('submit', async event => {
 });
 
 byId('use-browser').onclick = () => selectBrowser().catch(showSettingsError);
+byId('reader-ball').onchange = async () => {
+  try { await chrome.storage.local.set({readerBallEnabled:byId('reader-ball').checked}); }
+  catch (_) { showSettingsError(); await refresh(); }
+};
 byId('disconnect').onclick = async () => {
   try {
     await selectBrowser(true);
