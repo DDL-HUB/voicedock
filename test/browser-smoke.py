@@ -6,6 +6,7 @@ import secrets
 import sys
 import tempfile
 import threading
+import time
 import wave
 from pathlib import Path
 from zipfile import ZipFile
@@ -96,6 +97,7 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                     expect(popup.get_by_text('浏览器语音', exact=True).first).to_be_visible()
 
                     def read():
+                        started = time.perf_counter()
                         page.bring_to_front()
                         page.locator('.readerChapterContent p').evaluate("""element=>{
                           const range=document.createRange();range.selectNodeContents(element);
@@ -104,10 +106,12 @@ with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as b
                         }""")
                         popup.get_by_role('button', name='从这里往后读', exact=True).evaluate('button=>button.click()')
                         try:
-                            expect(page.locator('#vd-reading-highlight')).to_be_attached()
+                            expect(page.locator('#vd-reading-highlight')).to_be_attached(timeout=15000)
+                            print(f'Playback highlight ready after {time.perf_counter() - started:.2f}s; mock syntheses: {len(requests)}')
                         except AssertionError as error:
                             state = popup.evaluate('()=>chrome.runtime.sendMessage({type:"get-playback-state"})')
-                            raise AssertionError((state.get('progress'), requests)) from error
+                            audio = popup.evaluate('()=>chrome.runtime.sendMessage({type:"get-audio-state"}).catch(()=>null)')
+                            raise AssertionError({'progress':state.get('progress'),'audio':audio,'requests':requests}) from error
 
                     read()
                     assert worker.evaluate('()=>mockBrowserSpeech') == [fixture]

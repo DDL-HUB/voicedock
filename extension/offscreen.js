@@ -335,7 +335,9 @@ async function playQueue(chunks, ttsUrl, voice, engine, generation,units=[],brid
 // ─── Message Handler ──────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if(message.type==='get-audio-state'){
-    sendResponse({isPlaying,isPaused,runId:currentRunId,documentId:currentDocumentId,pauseRevision:currentPauseRevision});return;
+    sendResponse({isPlaying,isPaused,runId:currentRunId,documentId:currentDocumentId,pauseRevision:currentPauseRevision,
+      fetching:activeFetches.size,audioContextState:audioCtx?.state||'none',
+      media:currentAudio?{readyState:currentAudio.readyState,networkState:currentAudio.networkState,paused:currentAudio.paused,currentTime:currentAudio.currentTime}:null});return;
   }
   if(message.runId&&message.type!=='speak-text'&&message.runId!==currentRunId)return;
   if(message.type==='set-gap'){currentGapMs=Math.max(0,Math.min(2000,Number(message.gapMs)||0));return;}
