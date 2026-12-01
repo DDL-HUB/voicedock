@@ -21,7 +21,8 @@ BRIDGE = tuple('bridge/' + name for name in (
     'cloud_credentials.py', 'requirements.txt',
 ))
 DOCS = ('LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY.md', 'RELEASE_CHECKLIST.md', 'CHANGELOG.md',
-        'SECURITY.md', 'docs/TROUBLESHOOTING.md', 'docs/screenshots/page-reading.png')
+        'SECURITY.md', 'CONTRIBUTING.md', 'docs/TROUBLESHOOTING.md', 'docs/STORE_SUBMISSION.md',
+        'docs/screenshots/page-reading.png', 'docs/screenshots/settings.png')
 INSTALL = EXTENSION + BRIDGE + DOCS + ('setup-cloud.cmd', 'start-cloud.cmd', 'start-desktop.cmd', 'start-desktop.ps1', 'desktop/app.py')
 SOURCE = INSTALL + (
     '.gitignore', '.github/workflows/ci.yml', 'package.json', 'package-lock.json',
@@ -33,7 +34,6 @@ SOURCE = INSTALL + (
     'test/reading.test.mjs', 'test/shared.test.mjs',
     'test/browser-smoke.py',
     'desktop/test_desktop.py', 'desktop/test_recovery.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
-    'CONTRIBUTING.md', 'docs/STORE_SUBMISSION.md', 'docs/screenshots/settings.png',
     '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/config.yml',
 )
 PRIVATE_PATTERNS = (
