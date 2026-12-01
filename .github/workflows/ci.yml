@@ -23,9 +23,20 @@ jobs:
       - run: python tools/package-release.py
       - run: python -m pip install pyinstaller==6.17.0
       - run: python tools/build-desktop.py
+      - name: Verify Windows product version
+        run: |
+          $expected = (Get-Content extension/manifest.json | ConvertFrom-Json).version
+          if ((Get-Item release/VoiceDock.exe).VersionInfo.ProductVersion -ne $expected) {
+            throw 'Windows executable version does not match the extension.'
+          }
       - run: python desktop/check_packaged.py
       - run: python desktop/check_installation.py
+      - run: python tools/package-release.py --checksums-only
       - uses: actions/upload-artifact@v4
         with:
           name: VoiceDock-Windows-candidate
-          path: release/VoiceDock.exe
+          path: |
+            release/VoiceDock.exe
+            release/VoiceDock-*.zip
+            release/THIRD_PARTY_RUNTIME.txt
+            release/SHA256SUMS.txt

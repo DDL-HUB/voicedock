@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -62,9 +63,20 @@ def write_zip(name, mapping, contents):
 
 
 def main():
+    if sys.argv[1:] == ['--checksums-only']:
+        targets = [OUTPUT / f'VoiceDock-{VERSION}-{kind}.zip' for kind in ('source', 'windows', 'extension')]
+        targets += [OUTPUT / 'VoiceDock.exe', OUTPUT / 'THIRD_PARTY_RUNTIME.txt']
+        if any(not path.is_file() for path in targets):
+            raise SystemExit('Build all release files before generating final checksums.')
+        checksums = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n' for path in targets)
+        (OUTPUT / 'SHA256SUMS.txt').write_text(checksums, encoding='ascii')
+        print('Final release checksums include the desktop executable and runtime notices.')
+        return
+    if sys.argv[1:]:
+        raise SystemExit('Usage: package-release.py [--checksums-only]')
     contents = {relative: checked_file(relative) for relative in SOURCE}
     OUTPUT.mkdir(exist_ok=True)
-    prefix = f'VoiceDock-{VERSION}-candidate'
+    prefix = f'VoiceDock-{VERSION}'
     archives = [
         write_zip(prefix + '-source.zip', ((path, path) for path in SOURCE), contents),
         write_zip(prefix + '-windows.zip', ((path, path) for path in INSTALL), contents),
