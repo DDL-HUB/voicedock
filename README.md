@@ -6,7 +6,7 @@
 
 VoiceDock 是一套 Windows 桌面程序与 Chrome / Edge 朗读扩展。装好扩展就能用浏览器语音，也可填写自己的 API Key，连接 CosyVoice Flash 音色。听文章可以调速，听书可以定时停止。在支持的微信读书页面，还能自动翻页接着读。
 
-[下载 Windows 桌面版](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.2) · [安装步骤](#安装和朗读) · [隐私说明](PRIVACY.md) · [MIT 授权](LICENSE)
+[下载 Windows 桌面版](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.3) · [安装步骤](#安装和朗读) · [隐私说明](PRIVACY.md) · [MIT 授权](LICENSE)
 
 ![原网页朗读与控制面板演示](docs/screenshots/page-reading.png)
 
@@ -21,7 +21,7 @@ VoiceDock 是一套 Windows 桌面程序与 Chrome / Edge 朗读扩展。装好�
 
 ## 安装和朗读
 
-1. 从 [v1.2.2 发布页](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.2) 下载 `VoiceDock.exe`，双击安装。桌面版自带运行环境，无需另装 Python。
+1. 从 [v1.2.3 发布页](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.3) 下载 `VoiceDock.exe`，双击安装。桌面版自带运行环境，无需另装 Python。
 2. 在桌面窗口点击「打开扩展文件夹」。打开 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择该文件夹。
 3. 刷新已打开的阅读页，选中文字，在工具栏点 VoiceDock，再点「从这里往后读」。浏览器语音无需填写 API Key。
 4. 需要 Flash 音色时，按下节连接自己的百炼账号。
@@ -29,6 +29,8 @@ VoiceDock 是一套 Windows 桌面程序与 Chrome / Edge 朗读扩展。装好�
 程序安装到当前用户目录，创建桌面和开始菜单快捷方式，可在 Windows「已安装的应用」中卸载。关闭桌面窗口会停止它启动的云端服务；已经开始的播放请在浏览器扩展内停止。启动程序、刷新网页和朗读结束后的普通翻页不会自动开始新的朗读。
 
 **更新：**在桌面窗口点击「下载与更新」，下载新 EXE，退出旧窗口后运行新安装程序。更新保留用户配置，随后到扩展管理页点击扩展的「重新加载」，并刷新阅读页。目前使用手动更新。
+
+若安装过程中复制、登记或启动失败，安装器会尝试恢复旧程序、快捷方式及卸载记录。同一时间只允许一份安装器工作；如果恢复未完成，按提示保留恢复目录并重新安装。
 
 程序通过 GitHub 分发，EXE 暂未代码签名，扩展尚未上架商店，需要手动加载。发布页提供 SHA-256 校验值。只用系统语音时，也可下载扩展 ZIP，解压后直接加载，无需运行桌面程序。
 

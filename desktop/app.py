@@ -35,12 +35,12 @@ def instance_name():
     return 'Local\\VoiceDockReader-' + identity
 
 
-def take_instance_lock():
+def take_instance_lock(name=None):
     kernel = ctypes.windll.kernel32
     kernel.CreateMutexW.argtypes = [ctypes.c_void_p, ctypes.c_bool, ctypes.c_wchar_p]
     kernel.CreateMutexW.restype = ctypes.c_void_p
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
-    handle = kernel.CreateMutexW(None, False, instance_name())
+    handle = kernel.CreateMutexW(None, False, name or instance_name())
     if not handle:
         raise OSError('Unable to create the desktop instance lock.')
     if kernel.GetLastError() == 183:
@@ -59,6 +59,75 @@ def desktop_running():
     kernel.CloseHandle.argtypes = [ctypes.c_void_p]
     kernel.CloseHandle(handle)
     return True
+
+
+def setup_name():
+    identity = hashlib.sha256(str(INSTALL_DIR.resolve()).lower().encode()).hexdigest()[:16]
+    return 'Global\\VoiceDockSetup-' + identity
+
+
+def shortcut_paths():
+    """Resolve Windows shell folders, including redirected Desktop locations."""
+    folders = []
+    for identifier in (0x10, 0x02):  # Desktop directory, per-user Programs.
+        buffer = ctypes.create_unicode_buffer(32768)
+        result = ctypes.windll.shell32.SHGetFolderPathW(None, identifier, None, 0, buffer)
+        if result != 0 or not buffer.value:
+            raise OSError('Unable to resolve Windows shortcut folders.')
+        folders.append(Path(buffer.value))
+    return folders[0] / 'VoiceDock.lnk', folders[1] / 'VoiceDock' / 'VoiceDock.lnk'
+
+
+@contextmanager
+def installation_metadata(paths):
+    """Restore only this application's shortcuts and uninstall values on failure."""
+    shortcuts = {path: path.read_bytes() if path.exists() else None for path in paths}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+            values = [winreg.EnumValue(key, i) for i in range(winreg.QueryInfoKey(key)[1])]
+    except FileNotFoundError:
+        values = None
+    dirty = False
+    def mark_dirty():
+        nonlocal dirty
+        dirty = True
+    try:
+        yield mark_dirty
+    except Exception as error:
+        failed = False
+        if dirty:
+            for path, contents in shortcuts.items():
+                try:
+                    if contents is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        descriptor, temporary = tempfile.mkstemp(prefix='.voicedock-restore-', dir=path.parent)
+                        try:
+                            with os.fdopen(descriptor, 'wb') as output:
+                                output.write(contents)
+                            Path(temporary).replace(path)
+                        finally:
+                            Path(temporary).unlink(missing_ok=True)
+                except OSError:
+                    failed = True
+            try:
+                if values is None:
+                    try:
+                        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
+                    except FileNotFoundError:
+                        pass
+                else:
+                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
+                        current = [winreg.EnumValue(key, i)[0] for i in range(winreg.QueryInfoKey(key)[1])]
+                        for name in current:
+                            winreg.DeleteValue(key, name)
+                        for name, value, kind in values:
+                            winreg.SetValueEx(key, name, 0, kind, value)
+            except OSError:
+                failed = True
+        if failed:
+            error.metadata_restore_failed = True
+        raise
 
 
 class InstallationRollbackError(OSError):
@@ -131,6 +200,22 @@ def configuration_transaction():
 
 
 def install():
+    lock = take_instance_lock(setup_name())
+    if lock is None:
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            messagebox.showinfo('VoiceDock 安装正在进行', '请先完成或关闭另一个 VoiceDock 安装窗口，再重试。')
+        finally:
+            root.destroy()
+        return
+    try:
+        _install_once()
+    finally:
+        ctypes.windll.kernel32.CloseHandle(lock)
+
+
+def _install_once():
     root = tk.Tk()
     root.withdraw()
     if desktop_running():
@@ -141,18 +226,22 @@ def install():
         root.destroy()
         return
     try:
-        environment = {**os.environ, 'VD_INSTALL_DIR': str(INSTALL_DIR)}
+        paths = shortcut_paths()
+        environment = {**os.environ, 'VD_INSTALL_DIR': str(INSTALL_DIR),
+                       'VD_DESKTOP_LINK': str(paths[0]), 'VD_MENU_LINK': str(paths[1])}
         script = r"""$ErrorActionPreference='Stop'
 $shell=New-Object -ComObject WScript.Shell
-$locations=@([Environment]::GetFolderPath('Desktop'),(Join-Path ([Environment]::GetFolderPath('Programs')) 'VoiceDock'))
-foreach($folder in $locations){
+$locations=@($env:VD_DESKTOP_LINK,$env:VD_MENU_LINK)
+foreach($file in $locations){
+ $folder=Split-Path -Parent $file
  New-Item -ItemType Directory -Path $folder -Force | Out-Null
- $shortcut=$shell.CreateShortcut((Join-Path $folder 'VoiceDock.lnk'))
+ $shortcut=$shell.CreateShortcut($file)
  $shortcut.TargetPath=Join-Path $env:VD_INSTALL_DIR 'VoiceDock.exe'
  $shortcut.WorkingDirectory=$env:VD_INSTALL_DIR
  $shortcut.Save()
 }"""
-        with staged_installation() as target:
+        with installation_metadata(paths) as mark_dirty, staged_installation() as target:
+            mark_dirty()
             subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
                            env=environment, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
@@ -163,11 +252,15 @@ foreach($folder in $locations){
                     winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
             subprocess.Popen([str(target)], creationflags=subprocess.CREATE_NO_WINDOW)
     except InstallationRollbackError as error:
+        detail = ('\n快捷方式或卸载记录也未能完全还原，请在恢复旧程序后重新安装。'
+                  if getattr(error, 'metadata_restore_failed', False) else '')
         messagebox.showerror('更新需要恢复',
                              '自动还原未完成，旧程序已保留在：\n' + str(error.recovery_directory / 'previous') +
-                             '\n\n请保留此目录，退出 VoiceDock 后运行其中的 VoiceDock.exe 重新安装旧版。')
-    except (OSError, subprocess.SubprocessError):
-        messagebox.showerror('安装未完成', '请关闭已运行的 VoiceDock 后重试，并确认当前用户可以写入安装目录。')
+                             '\n\n请保留此目录，退出 VoiceDock 后运行其中的 VoiceDock.exe 重新安装旧版。' + detail)
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = ('\n快捷方式或卸载记录未能完全还原，请重新运行安装器修复。'
+                  if getattr(error, 'metadata_restore_failed', False) else '')
+        messagebox.showerror('安装未完成', '请关闭已运行的 VoiceDock 后重试，并确认当前用户可以写入安装目录。' + detail)
     finally:
         root.destroy()
 

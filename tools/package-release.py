@@ -34,7 +34,8 @@ SOURCE = INSTALL + (
     'test/reading.test.mjs', 'test/shared.test.mjs',
     'test/media-lifecycle.test.mjs', 'test/worker-session.test.mjs',
     'test/browser-smoke.py',
-    'desktop/test_desktop.py', 'desktop/test_recovery.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
+    'desktop/test_desktop.py', 'desktop/test_recovery.py', 'desktop/test_install_receipts.py',
+    'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
     '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/config.yml',
 )
 PRIVATE_PATTERNS = (

@@ -1,5 +1,6 @@
 """Exercise the normal installer and uninstaller dialogs on a clean Windows CI user."""
 import ctypes
+import json
 import os
 import subprocess
 import time
@@ -51,12 +52,30 @@ def main():
     if target.exists() or registered():
         raise SystemExit('Refusing to replace an existing VoiceDock installation.')
     executable = Path(__file__).resolve().parents[1] / 'release' / 'VoiceDock.exe'
+    shortcuts = []
+    for identifier, suffix in ((0x10, 'VoiceDock.lnk'), (0x02, 'VoiceDock/VoiceDock.lnk')):
+        buffer = ctypes.create_unicode_buffer(32768)
+        assert ctypes.windll.shell32.SHGetFolderPathW(None, identifier, None, 0, buffer) == 0
+        shortcuts.append(Path(buffer.value) / suffix)
+    if any(path.exists() for path in shortcuts):
+        raise SystemExit('Refusing to replace an existing VoiceDock shortcut.')
     subprocess.Popen([str(executable)], creationflags=subprocess.CREATE_NO_WINDOW)
+    wait_for(lambda: user32.FindWindowW('#32770', '安装 VoiceDock'), 'Installer did not ask for confirmation.')
+    duplicate_setup = subprocess.Popen([str(executable)], creationflags=subprocess.CREATE_NO_WINDOW)
+    dialog('VoiceDock 安装正在进行', 1, single_ok=True)
+    assert duplicate_setup.wait(timeout=30) == 0
+    assert user32.FindWindowW('#32770', '安装 VoiceDock')
+    assert not target.exists() and not registered()
     dialog('安装 VoiceDock', 1)
     installed = target / 'VoiceDock.exe'
     handle = wait_for(lambda: user32.FindWindowW(None, TITLE), 'Installed application did not open.')
     assert installed.is_file() and (target / 'extension/manifest.json').is_file()
     assert registered()
+    assert all(path.is_file() for path in shortcuts)
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY) as key:
+        expected = json.loads((target / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
+        assert winreg.QueryValueEx(key, 'DisplayVersion')[0] == expected
+        assert Path(winreg.QueryValueEx(key, 'InstallLocation')[0]) == target
     # Duplicate launches focus the existing window; running programs cannot be uninstalled.
     duplicate = subprocess.Popen([str(installed)], creationflags=subprocess.CREATE_NO_WINDOW)
     assert duplicate.wait(timeout=30) == 0
@@ -84,9 +103,10 @@ def main():
     subprocess.Popen([str(installed), '--uninstall'], creationflags=subprocess.CREATE_NO_WINDOW)
     dialog('卸载 VoiceDock', 6)
     wait_for(lambda: not target.exists() and not registered(), 'Uninstall did not remove program files and registration.', 90)
+    assert all(not path.exists() for path in shortcuts)
     assert sentinel.read_text(encoding='utf-8') == 'Keep user preferences on uninstall.'
     sentinel.unlink()
-    print('Native install, single-instance launch, running uninstall prevention, reinstall/update, close, uninstall and data preservation passed.')
+    print('Native install, concurrent installer prevention, single-instance launch, running uninstall prevention, reinstall/update, close, uninstall and data preservation passed.')
 
 
 if __name__ == '__main__':
