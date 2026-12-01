@@ -25,6 +25,7 @@ import server
 INSTALL_DIR = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Programs' / 'VoiceDockReader'
 UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\VoiceDockReader'
 BUNDLE = Path(getattr(sys, '_MEIPASS', Path(__file__).resolve().parents[1]))
+VERSION = json.loads((BUNDLE / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
 
 
 def instance_name():
@@ -75,6 +76,8 @@ def install():
         shutil.copytree(BUNDLE / 'extension', INSTALL_DIR / 'extension', dirs_exist_ok=True)
         for name in ('LICENSE', 'THIRD_PARTY.md', 'PRIVACY.md'):
             shutil.copy2(BUNDLE / name, INSTALL_DIR / name)
+        if (BUNDLE / 'THIRD_PARTY_RUNTIME.txt').is_file():
+            shutil.copy2(BUNDLE / 'THIRD_PARTY_RUNTIME.txt', INSTALL_DIR / 'THIRD_PARTY_RUNTIME.txt')
         environment = {**os.environ, 'VD_INSTALL_DIR': str(INSTALL_DIR)}
         script = r"""$ErrorActionPreference='Stop'
 $shell=New-Object -ComObject WScript.Shell
@@ -89,7 +92,7 @@ foreach($folder in $locations){
         subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
                        env=environment, creationflags=subprocess.CREATE_NO_WINDOW, check=True)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY) as key:
-            values = {'DisplayName':'VoiceDock', 'DisplayVersion':'1.1.0',
+            values = {'DisplayName':'VoiceDock', 'DisplayVersion':VERSION,
                       'InstallLocation':str(INSTALL_DIR), 'DisplayIcon':str(target),
                       'UninstallString':f'"{target}" --uninstall'}
             for name, value in values.items():
@@ -138,6 +141,9 @@ class Desktop:
         self.notifications = queue.Queue()
         self.closed = False
         self.root.title('VoiceDock · 看不动了，就听吧')
+        icon = BUNDLE / 'desktop/icon.ico'
+        if icon.is_file():
+            self.root.iconbitmap(str(icon))
         width = min(700, root.winfo_screenwidth() - 60)
         height = min(720, root.winfo_screenheight() - 100)
         self.root.geometry(f'{width}x{height}')
