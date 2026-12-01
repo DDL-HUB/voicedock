@@ -145,6 +145,19 @@ class InstallationRecoveryTests(unittest.TestCase):
             desktop.install()
         self.assert_old_installation()
 
+    def test_failed_rollback_preserves_the_only_old_runtime_for_manual_recovery(self):
+        original = Path.replace
+        def cannot_restore(path, target):
+            if path.name == 'previous':
+                raise PermissionError('old directory cannot be restored right now')
+            return original(path, target)
+        with patch.object(Path, 'replace', cannot_restore), self.assertRaises(OSError):
+            with desktop.staged_installation():
+                raise OSError('updated application cannot launch')
+        survivors = list(self.directory.glob('.voicedock-install-*/previous/VoiceDock.exe'))
+        self.assertEqual(len(survivors), 1, 'The only previous version must survive a failed rollback.')
+        self.assertEqual(survivors[0].read_bytes(), b'old runtime')
+
     def test_running_application_blocks_uninstall_without_deleting_files(self):
         with patch.object(desktop, 'desktop_running', return_value=True), \
                 patch.object(desktop.messagebox, 'askyesno', return_value=True), \

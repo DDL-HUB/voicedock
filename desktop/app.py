@@ -61,15 +61,21 @@ def desktop_running():
     return True
 
 
+class InstallationRollbackError(OSError):
+    def __init__(self, directory):
+        super().__init__('Previous installation preserved for manual recovery.')
+        self.recovery_directory = directory
+
+
 @contextmanager
 def staged_installation():
-    """Prepare a complete payload before replacing the existing installation."""
+    """Keep the previous version if automatic rollback itself cannot finish."""
     INSTALL_DIR.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.voicedock-install-', dir=INSTALL_DIR.parent,
-                                     ignore_cleanup_errors=True) as directory:
-        staging = Path(directory)
-        if not staging.resolve().is_relative_to(INSTALL_DIR.parent.resolve()):
-            raise OSError('Unsafe installation staging directory.')
+    staging = Path(tempfile.mkdtemp(prefix='.voicedock-install-', dir=INSTALL_DIR.parent))
+    if not staging.resolve().is_relative_to(INSTALL_DIR.parent.resolve()):
+        raise OSError('Unsafe installation staging directory.')
+    preserve = False
+    try:
         fresh, previous = staging / 'new', staging / 'previous'
         fresh.mkdir()
         shutil.copy2(sys.executable, fresh / 'VoiceDock.exe')
@@ -85,11 +91,19 @@ def staged_installation():
             activated = True
             yield INSTALL_DIR / 'VoiceDock.exe'
         except Exception:
-            if activated:
-                INSTALL_DIR.replace(staging / 'failed')
-            if previous.exists():
-                previous.replace(INSTALL_DIR)
+            try:
+                if activated:
+                    INSTALL_DIR.replace(staging / 'failed')
+                if previous.exists():
+                    previous.replace(INSTALL_DIR)
+            except OSError:
+                preserve = True
+                raise InstallationRollbackError(staging) from None
             raise
+    finally:
+        # Never clean up the only old runtime after a failed rollback.
+        if not preserve and staging.resolve().is_relative_to(INSTALL_DIR.parent.resolve()):
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 @contextmanager
@@ -148,6 +162,10 @@ foreach($folder in $locations){
                 for name, value in values.items():
                     winreg.SetValueEx(key, name, 0, winreg.REG_SZ, value)
             subprocess.Popen([str(target)], creationflags=subprocess.CREATE_NO_WINDOW)
+    except InstallationRollbackError as error:
+        messagebox.showerror('更新需要恢复',
+                             '自动还原未完成，旧程序已保留在：\n' + str(error.recovery_directory / 'previous') +
+                             '\n\n请保留此目录，退出 VoiceDock 后运行其中的 VoiceDock.exe 重新安装旧版。')
     except (OSError, subprocess.SubprocessError):
         messagebox.showerror('安装未完成', '请关闭已运行的 VoiceDock 后重试，并确认当前用户可以写入安装目录。')
     finally:
