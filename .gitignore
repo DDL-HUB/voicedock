@@ -12,3 +12,10 @@ release/
 *.wav
 *.mp3
 *.log
+
+.build-venv/
+build/
+dist/
+!extension/dist/
+!extension/dist/popup.js
+*.spec

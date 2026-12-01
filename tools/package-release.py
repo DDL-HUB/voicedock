@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -20,7 +21,7 @@ BRIDGE = tuple('bridge/' + name for name in (
     'cloud_credentials.py', 'requirements.txt',
 ))
 DOCS = ('LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY.md', 'RELEASE_CHECKLIST.md')
-INSTALL = EXTENSION + BRIDGE + DOCS + ('setup-cloud.cmd', 'start-cloud.cmd')
+INSTALL = EXTENSION + BRIDGE + DOCS + ('setup-cloud.cmd', 'start-cloud.cmd', 'start-desktop.cmd', 'start-desktop.ps1', 'desktop/app.py')
 SOURCE = INSTALL + (
     '.gitignore', '.github/workflows/ci.yml', 'package.json', 'package-lock.json',
     'extension/src/popup.jsx', 'tools/build-extension-ui.mjs', 'tools/package-release.py',
@@ -30,6 +31,7 @@ SOURCE = INSTALL + (
     'test/engines.test.mjs', 'test/popup-reader-race.test.mjs',
     'test/reading.test.mjs', 'test/shared.test.mjs',
     'test/browser-smoke.py',
+    'desktop/test_desktop.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
 )
 PRIVATE_PATTERNS = (
     re.compile(rb'\bsk-[A-Za-z0-9_.-]{20,}'),
@@ -61,9 +63,20 @@ def write_zip(name, mapping, contents):
 
 
 def main():
+    if sys.argv[1:] == ['--checksums-only']:
+        targets = [OUTPUT / f'VoiceDock-{VERSION}-{kind}.zip' for kind in ('source', 'windows', 'extension')]
+        targets += [OUTPUT / 'VoiceDock.exe', OUTPUT / 'THIRD_PARTY_RUNTIME.txt']
+        if any(not path.is_file() for path in targets):
+            raise SystemExit('Build all release files before generating final checksums.')
+        checksums = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n' for path in targets)
+        (OUTPUT / 'SHA256SUMS.txt').write_text(checksums, encoding='ascii')
+        print('Final release checksums include the desktop executable and runtime notices.')
+        return
+    if sys.argv[1:]:
+        raise SystemExit('Usage: package-release.py [--checksums-only]')
     contents = {relative: checked_file(relative) for relative in SOURCE}
     OUTPUT.mkdir(exist_ok=True)
-    prefix = f'VoiceDock-{VERSION}-candidate'
+    prefix = f'VoiceDock-{VERSION}'
     archives = [
         write_zip(prefix + '-source.zip', ((path, path) for path in SOURCE), contents),
         write_zip(prefix + '-windows.zip', ((path, path) for path in INSTALL), contents),

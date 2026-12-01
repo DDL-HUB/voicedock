@@ -357,3 +357,21 @@ test('install runs the settings migration', async () => {
   assert.equal(store.fallback, true);
   assert.equal('favorites' in store, false);
 });
+
+test('natural end without a next page cannot speak again on a later page change',async()=>{
+ const original=chrome.tabs.sendMessage;
+ const tab={id:96,url:'https://weread.qq.com/web/reader/idle'};
+ store.profiles=[{id:'active',engine:'piper',voice:'flash-default',name:'Voice'}];store.activeId='active';
+ chrome.tabs.sendMessage=async(id,message)=>message.type.startsWith('get-reading-context')?{id:'idle-doc',text:'Finished reading.',scope:'weread-body',kind:'canvas',pageKey:'one',followPage:true}: {ok:false};
+ try{
+  await send({type:'ball-read-selection'},{tab,url:tab.url});
+  const run=speakTextMessages().at(-1);
+  await send({type:'playback-ended',runId:run.runId});await new Promise(r=>setTimeout(r,25));
+  assert.equal((await send({type:'get-playback-state'})).pageFollow,null);
+  const before=speakTextMessages().length;
+  const result=await send({type:'weread-page-change',previousId:'idle-doc',context:{id:'later-doc',text:'Unexpected speech.',scope:'weread-body',kind:'canvas',pageKey:'two'}},{tab,url:tab.url});
+  assert.equal(result.ok,false);assert.equal(speakTextMessages().length,before);
+  await send({type:'playback-progress',runId:run.runId,documentId:'idle-doc',phase:'playing'});
+  assert.equal((await send({type:'get-playback-state'})).isPlaying,false);
+ }finally{chrome.tabs.sendMessage=original;}
+});

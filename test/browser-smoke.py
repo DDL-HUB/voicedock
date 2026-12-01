@@ -1,5 +1,6 @@
 """Verify the Windows release archive in a fresh Edge profile with mock speech."""
 import io
+import json
 import os
 import secrets
 import sys
@@ -37,7 +38,8 @@ server.cloud_provider.synthesize = synthesize
 fixture = 'A reader opens a book. This is a second sentence.'
 url = 'https://weread.qq.com/web/reader/release-smoke'
 edge = Path(os.environ.get('ProgramFiles(x86)', 'C:/Program Files (x86)')) / 'Microsoft/Edge/Application/msedge.exe'
-archive = next((ROOT / 'release').glob('*-windows.zip'))
+version = json.loads((ROOT / 'extension/manifest.json').read_text(encoding='utf-8'))['version']
+archive = ROOT / 'release' / f'VoiceDock-{version}-windows.zip'
 
 with server.ThreadingHTTPServer(('127.0.0.1', server.PORT), server.Handler) as bridge:
     bridge.pairing_code = secrets.token_urlsafe(32)

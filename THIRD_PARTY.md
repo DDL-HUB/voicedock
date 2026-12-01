@@ -4,6 +4,8 @@
 
 扩展界面包含下列 MIT 授权的运行时代码。
 
+Windows EXE 另包含 Python、Tcl/Tk、HTTP/WebSocket 依赖及 PyInstaller 引导程序。构建时从实际安装的依赖收集版本和完整授权文字，生成 `THIRD_PARTY_RUNTIME.txt`，随 EXE 内嵌、安装目录及发布下载文件一同分发。源码打包工具未随程序运行，不代表所有运行时依赖均采用 MIT。
+
 ## react
 
 ```text
