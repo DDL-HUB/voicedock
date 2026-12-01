@@ -20,7 +20,9 @@ BRIDGE = tuple('bridge/' + name for name in (
     'server.py', 'configure.py', 'audio_edges.py', 'cloud_provider.py',
     'cloud_credentials.py', 'requirements.txt',
 ))
-DOCS = ('LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY.md', 'RELEASE_CHECKLIST.md')
+DOCS = ('LICENSE', 'README.md', 'PRIVACY.md', 'THIRD_PARTY.md', 'RELEASE_CHECKLIST.md', 'CHANGELOG.md',
+        'SECURITY.md', 'CONTRIBUTING.md', 'docs/TROUBLESHOOTING.md', 'docs/STORE_SUBMISSION.md',
+        'docs/screenshots/page-reading.png', 'docs/screenshots/settings.png')
 INSTALL = EXTENSION + BRIDGE + DOCS + ('setup-cloud.cmd', 'start-cloud.cmd', 'start-desktop.cmd', 'start-desktop.ps1', 'desktop/app.py')
 SOURCE = INSTALL + (
     '.gitignore', '.github/workflows/ci.yml', 'package.json', 'package-lock.json',
@@ -31,7 +33,8 @@ SOURCE = INSTALL + (
     'test/engines.test.mjs', 'test/popup-reader-race.test.mjs',
     'test/reading.test.mjs', 'test/shared.test.mjs',
     'test/browser-smoke.py',
-    'desktop/test_desktop.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
+    'desktop/test_desktop.py', 'desktop/test_recovery.py', 'desktop/check_packaged.py', 'desktop/check_installation.py', 'desktop/icon.ico', 'tools/build-desktop.py',
+    '.github/ISSUE_TEMPLATE/bug_report.yml', '.github/ISSUE_TEMPLATE/config.yml',
 )
 PRIVATE_PATTERNS = (
     re.compile(rb'\bsk-[A-Za-z0-9_.-]{20,}'),

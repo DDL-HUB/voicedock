@@ -1,6 +1,7 @@
 /* Persistent reading controls. No credentials or remote audio requests here. */
 (() => {
-  if(globalThis.__vdBall)return;
+  if(globalThis.__vdBallInstalled)return;
+  globalThis.__vdBallInstalled=true;
   const host=document.createElement('div');host.id='voicedock-ball';
   host.style.cssText='position:fixed!important;z-index:2147483647!important;width:44px!important;height:44px!important;pointer-events:auto!important;';
   const shadow=host.attachShadow({mode:'open'});
@@ -23,7 +24,7 @@
   <label style="margin-top:10px"><input id="autoTurn" type="checkbox" checked> 微信读书读完后自动翻页</label>
   <p class="status" id="status" role="status">选好正文起点，再点朗读。</p><div class="tools"><button id="sync" hidden>同步音色</button><button id="paste">粘贴阅读窗口</button></div><small>拖动小球调整位置</small></section>`;
   const $=id=>shadow.getElementById(id),handle=$('handle'),panel=$('panel');
-  let state={},position={x:.97,y:.55},drag=null,suppressClick=false;
+  let state={},position={x:.97,y:.55},drag=null,suppressClick=false,enabled=false,visibilityRevision=0;
   const rpc=async message=>{try{return await chrome.runtime.sendMessage(message);}catch(_){throw Error('朗读连接已更新，请刷新当前网页。');}};
   const hint=text=>{$('status').textContent=text;};
   function positionBall(){
@@ -35,6 +36,7 @@
     panel.style.top=(Math.max(10,Math.min(innerHeight-height-10,y))-y)+'px';
   }
   function mount(){
+    if(!enabled)return;
     const target=document.fullscreenElement||document.documentElement;
     // WeRead fullscreens its reader container; browser F11 keeps document root.
     const parent=['CANVAS','VIDEO','IMG','IFRAME'].includes(target.tagName)?document.documentElement:target;
@@ -105,11 +107,20 @@
     else if(state.isPlaying)hint(state.isPaused?'已暂停':state.progress?.phase==='playing'?(state.progress.text||'正在朗读…'):'正在准备下一句…');
     else if(state.progress?.label)hint(state.progress.label);
   }
-  globalThis.__vdBall={update,showHint:hint};
+  const controller={update,showHint:hint};
+  function setEnabled(value){
+    enabled=value===true;
+    if(enabled){globalThis.__vdBall=controller;mount();}
+    else{host.remove();open(false);if(globalThis.__vdBall===controller)delete globalThis.__vdBall;}
+  }
   chrome.runtime.onMessage.addListener(message=>{if(message.type==='playback-state')update(message.state);if(message.type==='show-hint')hint(message.message);});
-  chrome.storage.onChanged.addListener(changes=>{if(changes.profiles||changes.activeId||changes.bridgePairingCode){if(!panel.hidden)voices();}});
+  chrome.storage.onChanged.addListener(changes=>{
+    if(changes.readerBallEnabled){visibilityRevision++;setEnabled(changes.readerBallEnabled.newValue);}
+    if(changes.profiles||changes.activeId||changes.bridgePairingCode){if(!panel.hidden)voices();}
+  });
   document.addEventListener('fullscreenchange',mount);addEventListener('resize',positionBall);
   chrome.storage.local.get('readerBallPosition').then(saved=>{if(Number.isFinite(saved.readerBallPosition?.x)&&Number.isFinite(saved.readerBallPosition?.y))position=saved.readerBallPosition;positionBall();});
   chrome.storage.local.get('readerAutoTurn').then(saved=>$('autoTurn').checked=saved.readerAutoTurn!==false);
-  mount();rpc({type:'get-playback-state'}).then(update).catch(e=>hint(e.message));
+  chrome.storage.local.get('readerBallEnabled').then(saved=>{if(visibilityRevision===0)setEnabled(saved.readerBallEnabled);});
+  rpc({type:'get-playback-state'}).then(update).catch(e=>hint(e.message));
 })();

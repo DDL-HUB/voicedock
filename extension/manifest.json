@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "VoiceDock 网页朗读",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "选中文字开始朗读，支持同步高亮及微信读书续读。可选 CosyVoice Flash。",
   "permissions": [
     "activeTab",

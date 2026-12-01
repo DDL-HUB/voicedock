@@ -11,6 +11,17 @@ class Socket:
     def recv(self):return self.messages.pop(0)
     def close(self):self.closed=True
 class Tests(unittest.TestCase):
+    def test_account_change_discards_an_older_voice_sync_response(self):
+        options={'enabled':True,'model':'cosyvoice-v3.5-flash','voices':[]}
+        response=type('Response',(),{'status_code':200,'json':lambda self:{'output':{'voice_list':[]}}})()
+        with patch.object(cloud_provider,'config',return_value=options), \
+                patch.object(cloud_provider,'credentials',side_effect=[['previous-account'],['new-account']]), \
+                patch.object(cloud_provider.requests,'post',return_value=response), \
+                patch.object(cloud_provider,'save_config') as save:
+            with self.assertRaisesRegex(ValueError,'账号已更换'):
+                cloud_provider.sync_voices()
+        self.assertFalse(save.called)
+
     def test_punctuation_is_rejected_without_cloud_request(self):
         with patch.object(cloud_provider.websocket,'create_connection') as connect:
             for text in ['.', '. . .', '……', '— ！？？']:

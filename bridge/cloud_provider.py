@@ -25,7 +25,8 @@ def save_config(options):
     temporary=CONFIG.with_suffix('.tmp');temporary.write_text(json.dumps(options,ensure_ascii=False,indent=2),encoding='utf-8');temporary.replace(CONFIG)
 
 def sync_voices():
-    options=config();key=credentials()[options.get('key_index',0)]
+    with CONFIG_LOCK:
+        options=config();key_index=options.get('key_index',0);key=credentials()[key_index]
     try:
         found=[]
         for page in range(10):
@@ -35,7 +36,10 @@ def sync_voices():
             if len(batch)<100:break
     except (requests.RequestException,json.JSONDecodeError):raise ValueError('音色同步失败，请稍后重试。') from None
     with CONFIG_LOCK:
-        options=config();old={v['voice_id']:v for v in options.get('hidden_voices',[])}
+        options=config();current_keys=credentials()
+        if options.get('key_index',0)!=key_index or not 0<=key_index<len(current_keys) or current_keys[key_index]!=key:
+            raise ValueError('账号已更换，请重新同步音色。')
+        old={v['voice_id']:v for v in options.get('hidden_voices',[])}
         old.update({v['voice_id']:v for v in voice_entries(options)})
         entries=[]
         for voice in found:

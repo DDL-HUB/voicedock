@@ -35,9 +35,9 @@ def main():
             if process.wait(timeout=20) != 0:
                 raise RuntimeError('Packaged desktop did not exit cleanly.')
             completed = json.loads(result.read_text(encoding='utf-8'))
-            if not all(completed.get(name) for name in ('ui', 'credentials', 'stopped')):
+            if not all(completed.get(name) for name in ('ui', 'credentials', 'stopped', 'recovered', 'diagnostics')):
                 raise RuntimeError('Packaged desktop lifecycle checks failed.')
-            print('Packaged EXE passed UI startup, external authenticated HTTP, encrypted credentials, and shutdown.')
+            print('Packaged EXE passed UI, external authenticated HTTP, encrypted credentials, corrupt configuration recovery, safe diagnostics, and shutdown.')
         finally:
             if process.poll() is None:
                 process.terminate()

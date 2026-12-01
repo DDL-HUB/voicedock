@@ -6,18 +6,22 @@
 
 VoiceDock 是一套 Windows 桌面程序与 Chrome / Edge 朗读扩展。装好扩展就能用浏览器语音，也可填写自己的 API Key，连接 CosyVoice Flash 音色。听文章可以调速，听书可以定时停止。在支持的微信读书页面，还能自动翻页接着读。
 
-[下载 Windows 桌面版](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.0) · [安装步骤](#安装和朗读) · [隐私说明](PRIVACY.md) · [MIT 授权](LICENSE)
+[下载 Windows 桌面版](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.1) · [安装步骤](#安装和朗读) · [隐私说明](PRIVACY.md) · [MIT 授权](LICENSE)
+
+![原网页朗读与控制面板演示](docs/screenshots/page-reading.png)
+
+*原创示例页面，浏览器模拟播放；展示界面与高亮，不代表云端音质。悬浮球由用户主动开启。*
 
 ## 你可以这样用
 
 - **听网页文章** · 选中一段文字，右键朗读选区，或打开扩展从选区往后读。高亮跟随原页正文。
-- **听微信读书** · 支持双页顺序和自动翻页，可按需启用「读」悬浮球。使用 Flash 时可衔接跨页未完句。手动滚动时会暂缓自动跟随。
+- **听微信读书** · 支持双页顺序和自动翻页，悬浮球默认关闭，可在扩展设置按需开启。使用 Flash 时可衔接跨页未完句。手动滚动时会暂缓自动跟随。
 - **按自己的节奏听** · 自然段与逐句模式可切换。可以暂停、调速、调整段间停顿、定时停止，或把文字粘贴到独立朗读窗口。
 - **选择语音** · 首次安装使用浏览器语音。需要自己的 CosyVoice Flash 音色时，可在 Windows 上连接百炼账号。
 
 ## 安装和朗读
 
-1. 从 [v1.2.0 发布页](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.0) 下载 `VoiceDock.exe`，双击安装。桌面版自带运行环境，无需另装 Python。
+1. 从 [v1.2.1 发布页](https://github.com/DDL-HUB/voicedock/releases/tag/v1.2.1) 下载 `VoiceDock.exe`，双击安装。桌面版自带运行环境，无需另装 Python。
 2. 在桌面窗口点击「打开扩展文件夹」。打开 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions`，开启「开发者模式」，点击「加载已解压的扩展程序」，选择该文件夹。
 3. 刷新已打开的阅读页，选中文字，在工具栏点 VoiceDock，再点「从这里往后读」。浏览器语音无需填写 API Key。
 4. 需要 Flash 音色时，按下节连接自己的百炼账号。
@@ -43,6 +47,8 @@ VoiceDock 是一套 Windows 桌面程序与 Chrome / Edge 朗读扩展。装好�
 
 使用 Flash 时，朗读文字通过本机服务发送至阿里云，合成由你的百炼账号计费。API Key 由 Windows 加密保存。扩展设置里可以切回浏览器语音或断开云端连接。卸载保留用户配置，数据保存和清理方式见 [隐私说明](PRIVACY.md)。
 
+遇到连接或翻页问题，可先查看 [常见问题](docs/TROUBLESHOOTING.md)。桌面窗口提供「复制诊断信息」，仅包含版本与服务状态，不包含密钥、连接码、文件路径或正文。
+
 ## 从源码构建
 
 扩展使用 Manifest V3，弹窗由 React 和 esbuild 构建。可选的 Flash 服务使用 Python，在本机接收已配对扩展的请求。
@@ -60,6 +66,10 @@ python tools/package-release.py
 需要 Node.js 20 或更新版本。构建后可直接加载 `extension/`。打包脚本按明确的文件清单生成源码 ZIP、Windows 脚本包和扩展 ZIP，检查凭据与私人路径。
 
 在装有 Edge 的 Windows 电脑上，可安装 Playwright 后运行 `python test/browser-smoke.py`，从安装包验证首次安装、连接、播放和跨页续读。浏览器测试使用模拟语音。真实账号与书页的发布验收记录见 [发布检查清单](RELEASE_CHECKLIST.md)。
+
+## 参与和发布
+
+[参与开发](CONTRIBUTING.md) · [安全反馈](SECURITY.md) · [商店提交准备](docs/STORE_SUBMISSION.md)
 
 ## 反馈与致谢
 
